@@ -8,6 +8,7 @@ import { emptyDramaPlan } from './drama.types';
 import { ForbiddenException } from '@nestjs/common';
 import { InsufficientBalanceException } from '../billing/exceptions/insufficient-balance.exception';
 import { renderManifest } from './drama-version';
+import { DRAMA_RENDER_MAX_BYTES } from '../common/storage/asset-storage-limits';
 
 describe('Short drama persistence and authorized generation', () => {
   let mongo: MongoMemoryServer, db: Connection, service: ShortDramaService;
@@ -277,6 +278,20 @@ describe('Short drama persistence and authorized generation', () => {
     await candidates.create({ id: 'script-output', ownerId: 'owner', projectId: p.id, kind: 'script', targetId: 'project', source: 'model', status: 'succeeded', url: 'https://private.invalid/data' });
     await expect(service.media('other', p.id, 'script-output')).rejects.toThrow('作品不存在');
     await expect(service.media('owner', p.id, 'script-output')).rejects.toThrow('尚未就绪');
+  });
+  it('allows the larger download limit only for an owned completed export', async () => {
+    const p = await project();
+    const download = jest.spyOn(require('./drama-render.service'), 'downloadDramaMedia').mockResolvedValue(Buffer.from('0000ftypisom'));
+    try {
+      for (const kind of ['video', 'export']) {
+        await candidates.create({ id: `owned-${kind}`, ownerId: 'owner', projectId: p.id, kind, targetId: 's', source: kind === 'export' ? 'render' : 'model', status: 'succeeded', url: `https://media.example/${kind}.mp4` });
+        await expect(service.media('other', p.id, `owned-${kind}`)).rejects.toThrow('作品不存在');
+        expect(download).toHaveBeenCalledTimes(kind === 'video' ? 0 : 1);
+        expect((await service.media('owner', p.id, `owned-${kind}`)).type).toBe('video/mp4');
+      }
+      expect(download.mock.calls[0]).toEqual(['https://media.example/video.mp4']);
+      expect(download.mock.calls[1]).toEqual(['https://media.example/export.mp4', 0, expect.any(Number), DRAMA_RENDER_MAX_BYTES]);
+    } finally { download.mockRestore(); }
   });
   it('archives each result once and retains its source when archiving fails', async () => {
     const p = await project();

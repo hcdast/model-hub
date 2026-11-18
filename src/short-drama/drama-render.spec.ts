@@ -2,8 +2,29 @@ import { ShortDramaRenderService } from './drama-render.service';
 import { emptyDramaPlan } from './drama.types';
 import { randomUUID } from 'crypto';
 import { renderManifest } from './drama-version';
+import { promises as fs } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { DRAMA_RENDER_MAX_BYTES, WORKFLOW_ASSET_MAX_BYTES } from '../common/storage/asset-storage-limits';
 
 describe('Short drama export preflight', () => {
+  it('uploads a generated file above 20 MiB, and rejects oversized output before reading it into memory', async () => {
+    const dir = await fs.mkdtemp(join(tmpdir(), 'model-hub-render-limit-'));
+    const file = join(dir, 'final.mp4'), upload = jest.fn().mockResolvedValue({ url: 'https://media.example/final.mp4' });
+    const service = new ShortDramaRenderService({} as any, {} as any, {} as any, { upload } as any);
+    const read = jest.spyOn(fs, 'readFile');
+    try {
+      const handle = await fs.open(file, 'w');
+      try { await handle.write(Buffer.from('0000ftypisom')); await handle.truncate(WORKFLOW_ASSET_MAX_BYTES + 1); } finally { await handle.close(); }
+      await expect((service as any).uploadRender('owner', '石猴出世', file)).resolves.toMatchObject({ url: 'https://media.example/final.mp4' });
+      const sent = upload.mock.calls[0];
+      expect([sent[0], sent[1].mimetype, sent[1].originalname, sent[2]]).toEqual(['owner', 'video/mp4', '石猴出世.mp4', 'drama-render']);
+      expect(upload.mock.calls[0][1].buffer.length).toBe(WORKFLOW_ASSET_MAX_BYTES + 1);
+      await fs.truncate(file, DRAMA_RENDER_MAX_BYTES + 1); read.mockClear();
+      await expect((service as any).uploadRender('owner', '石猴出世', file)).rejects.toThrow('200 MiB');
+      expect(read).not.toHaveBeenCalled(); expect(upload).toHaveBeenCalledTimes(1);
+    } finally { read.mockRestore(); await fs.rm(dir, { recursive: true, force: true }); }
+  });
   function setup() {
     const plan = { ...emptyDramaPlan(), story: '故事', storyConfirmed: true, castConfirmed: true, storyboardConfirmed: true, characters: [{ id: 'girl', name: '女孩', description: '短发' }],
       shots: [{ id: 'shot1', title: '相遇', description: '推门', narration: '你好', duration: 5, characterIds: ['girl'], image: 'image1', video: 'video1' }] };

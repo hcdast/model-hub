@@ -4,6 +4,7 @@ import { createServer, IncomingMessage, Server, ServerResponse } from 'http';
 import { AddressInfo, Socket } from 'net';
 import { AppConfig, WorkflowAssetMinioConfig } from '../../config/interfaces/config.interface';
 import { S3WorkflowAssetStorageService } from '../s3-workflow-asset-storage.service';
+import { WORKFLOW_ASSET_MAX_BYTES } from '../../common/storage/asset-storage-limits';
 
 const accessName = 'WORKFLOW_ASSET_MINIO_ACCESS_KEY_ID';
 const secretName = 'WORKFLOW_ASSET_MINIO_SECRET_ACCESS_KEY';
@@ -138,6 +139,23 @@ describe.each(providers)('%s real SDK transport', provider => {
     logError.mockRestore();
     sockets.forEach(socket => socket.destroy());
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  });
+
+  it('uploads a >20 MiB render over the real SDK transport without relaxing ordinary uploads', async () => {
+    const requests: Array<{ size: number; mime?: string; path?: string }> = [];
+    handler = (req, res) => {
+      let size = 0;
+      req.on('data', chunk => { size += chunk.length; });
+      req.on('end', () => { requests.push({ size, mime: req.headers['content-type'], path: req.url }); res.writeHead(200, { ETag: '"render-etag"' }); res.end(); });
+    };
+    const service = create({ ...valid, port, uploadTimeoutMs: 10000 });
+    const buffer = Buffer.alloc(WORKFLOW_ASSET_MAX_BYTES + 1); buffer.write('ftyp', 4, 'ascii');
+    const render = { ...context(), purpose: 'drama-render' as const, contentType: 'video/mp4', fileExt: 'mp4' };
+    await expect(service.upload(buffer, { ...render, purpose: 'drama-upload' })).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(service.upload(buffer, { ...render, contentType: 'image/png', fileExt: 'png' })).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(requests).toHaveLength(0);
+    await expect(service.upload(buffer, render)).resolves.toContain('/short-drama/renders/video/');
+    expect(requests).toEqual([{ size: buffer.length, mime: 'video/mp4', path: expect.stringContaining('/short-drama/renders/video/') }]);
   });
 
   it('writes exact bytes, length and MIME with isolated hashed keys and stable URLs', async () => {

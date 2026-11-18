@@ -18,6 +18,7 @@ import { estimateModelPrice } from '../common/utils/model-pricing';
 import { applyFrameInput, budgetSummary, roleInputs } from './drama-production';
 import { WorkflowAssetService } from '../workflow/workflow-asset.service';
 import { downloadDramaMedia } from './drama-render.service';
+import { DRAMA_RENDER_MAX_BYTES } from '../common/storage/asset-storage-limits';
 import { Interval } from '@nestjs/schedule';
 import { DRAMA_TEMPLATES, templatePlan } from './drama-templates';
 import { dramaMediaMime } from './drama-media';
@@ -384,7 +385,9 @@ export class ShortDramaService {
     const c = await this.candidates.findOne({ ownerId, projectId: id, id: candidateId, status: 'succeeded' }).lean();
     const media = c && dramaMedia(c.kind);
     if (!c?.url || !media || media === 'text') throw new NotFoundException('素材尚未就绪');
-    const data = await downloadDramaMedia(c.url);
+    const data = c.kind === 'export'
+      ? await downloadDramaMedia(c.url, 0, Date.now() + 90000, DRAMA_RENDER_MAX_BYTES)
+      : await downloadDramaMedia(c.url);
     try { return { data, type: dramaMediaMime(data, media) }; }
     catch { throw new BadRequestException('素材内容不是支持的媒体文件，请重新上传或检查供应商结果'); }
   }

@@ -9,8 +9,9 @@ import { LinkConversionConfigService } from '../admin/link-conversion-config.ser
 import { createLinkConversionStorageAdapter } from '../link-conversion/adapters/akool-storagesvc.adapter';
 import { S3WorkflowAssetStorageService } from './s3-workflow-asset-storage.service';
 import { AssetStorageContext, AssetStoragePurpose } from '../common/storage/asset-storage-path';
+import { assetStorageMaxBytes } from '../common/storage/asset-storage-limits';
 
-export const WORKFLOW_ASSET_MAX_BYTES = 20 * 1024 * 1024;
+export { WORKFLOW_ASSET_MAX_BYTES } from '../common/storage/asset-storage-limits';
 export const WORKFLOW_ASSET_TEXT_MAX_BYTES = 1024 * 1024;
 export const WORKFLOW_ASSET_TYPES: Record<string, { ext: string; kind: 'image' | 'video' | 'audio' | 'text' }> = {
   'image/png': { ext: 'png', kind: 'image' },
@@ -26,11 +27,12 @@ export const WORKFLOW_ASSET_TYPES: Record<string, { ext: string; kind: 'image' |
   'application/json': { ext: 'json', kind: 'text' },
 };
 
-export function validateAssetFile(buffer: Buffer, mime: string): string | undefined {
+export function validateAssetFile(buffer: Buffer, mime: string, source: AssetStoragePurpose = 'upload'): string | undefined {
   const type = WORKFLOW_ASSET_TYPES[mime];
   if (!type) throw new BadRequestException('不支持的文件类型；仅支持 PNG/JPEG/WebP/GIF、MP4/WebM、MP3/WAV/OGG、UTF-8 TXT/JSON');
-  if (!buffer.length || buffer.length > WORKFLOW_ASSET_MAX_BYTES || (type.kind === 'text' && buffer.length > WORKFLOW_ASSET_TEXT_MAX_BYTES)) {
-    throw new BadRequestException('文件不能为空；媒体最大 20 MiB，文本/JSON 最大 1 MiB');
+  const maxBytes = assetStorageMaxBytes({ purpose: source, contentType: mime });
+  if (!buffer.length || buffer.length > maxBytes || (type.kind === 'text' && buffer.length > WORKFLOW_ASSET_TEXT_MAX_BYTES)) {
+    throw new BadRequestException(`文件不能为空；媒体最大 ${maxBytes / 1024 / 1024} MiB，文本/JSON 最大 1 MiB`);
   }
   if (type.kind === 'text') {
     try {
@@ -94,7 +96,7 @@ export class WorkflowAssetService {
 
   async upload(ownerId: string, file: { buffer: Buffer; mimetype: string; originalname: string }, source: AssetStoragePurpose = 'upload', origin?: { workflowId: string; runId: string; nodeId: string }) {
     if (!file?.buffer) throw new BadRequestException('请选择上传文件');
-    const text = validateAssetFile(file.buffer, file.mimetype);
+    const text = validateAssetFile(file.buffer, file.mimetype, source);
     const type = WORKFLOW_ASSET_TYPES[file.mimetype];
     const id = randomUUID();
     const ownerKey = createHash('sha256').update(ownerId).digest('hex');

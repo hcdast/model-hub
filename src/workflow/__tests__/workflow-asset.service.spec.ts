@@ -4,6 +4,7 @@ import { createLinkConversionStorageAdapter } from '../../link-conversion/adapte
 import { createHash } from 'crypto';
 import { S3WorkflowAssetStorageService } from '../s3-workflow-asset-storage.service';
 import { GlobalExceptionFilter } from '../../common/filters/global-exception.filter';
+import { DRAMA_RENDER_MAX_BYTES } from '../../common/storage/asset-storage-limits';
 
 jest.mock('../../link-conversion/adapters/akool-storagesvc.adapter', () => ({ createLinkConversionStorageAdapter: jest.fn() }));
 
@@ -44,6 +45,20 @@ describe('WorkflowAssetService', () => {
     expect(upload).toHaveBeenCalledTimes(1);
     expect(config.getEffectiveConfig).toHaveBeenCalledTimes(1);
     expect(minioStorage.upload).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('stores a generated MP4 larger than 20 MiB with the render-only limit (S3 %s)', async enabled => {
+    minioStorage.enabled = enabled;
+    const buffer = Buffer.alloc(WORKFLOW_ASSET_MAX_BYTES + 1); buffer.write('ftyp', 4, 'ascii');
+    const file = { buffer, mimetype: 'video/mp4', originalname: '石猴出世.mp4' };
+    const result = await service.upload(ownerId, file, 'drama-render');
+    expect(result).toMatchObject({ kind: 'video', source: 'drama-render', size: buffer.length });
+    const sent = (enabled ? minioStorage.upload : upload).mock.calls[0];
+    expect(sent[0] === buffer).toBe(true);
+    expect(sent[1].contentType).toBe('video/mp4');
+    if (enabled) expect(sent[1].purpose).toBe('drama-render');
+    expect(stored).toHaveLength(1);
+    for (const source of ['upload', 'drama-upload', 'drama-archive'] as const) await expect(service.upload(ownerId, file, source)).rejects.toThrow('20 MiB');
+    expect(stored).toHaveLength(1); expect(enabled ? minioStorage.upload : upload).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -225,6 +240,13 @@ describe('WorkflowAssetService', () => {
 });
 
 describe('asset upload boundary', () => {
+  it('does not grant the render limit to other media, invalid signatures or outputs above the cap', () => {
+    const image = Buffer.alloc(WORKFLOW_ASSET_MAX_BYTES + 1); Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(image);
+    expect(() => validateAssetFile(image, 'image/png', 'drama-render')).toThrow('20 MiB');
+    expect(() => validateAssetFile(Buffer.from('not an MP4'), 'video/mp4', 'drama-render')).toThrow('文件内容与声明类型不匹配');
+    // The size guard runs before signature access, without allocating a >200 MiB buffer.
+    expect(() => validateAssetFile({ length: DRAMA_RENDER_MAX_BYTES + 1 } as Buffer, 'video/mp4', 'drama-render')).toThrow('200 MiB');
+  });
   it.each(['image/svg+xml', 'text/html', 'application/octet-stream'])('rejects disallowed type %s', mime => {
     expect(() => validateAssetFile(Buffer.from('<svg/>'), mime)).toThrow(BadRequestException);
   });

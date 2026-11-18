@@ -15,7 +15,8 @@ import * as https from 'https';
 import { ShortDramaCandidate, ShortDramaProject } from './drama.schema';
 import { DramaPlan, DramaCandidate } from './drama.types';
 import { srtText, validateSelections, validateCaptionSources } from './drama-plan';
-import { WorkflowAssetService, WORKFLOW_ASSET_MAX_BYTES } from '../workflow/workflow-asset.service';
+import { WorkflowAssetService } from '../workflow/workflow-asset.service';
+import { DRAMA_RENDER_MAX_BYTES } from '../common/storage/asset-storage-limits';
 import { frameDimensions } from './drama-production';
 import { DramaTimingReport, DramaVoiceTiming, voiceOverflows } from './drama-timing';
 import { CaptionReport, parseSpeechWindows } from './drama-captions';
@@ -31,7 +32,7 @@ for (const [address, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['127.0.0.0', 
 for (const [address, prefix] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['2001:db8::', 32]] as const) denied.addSubnet(address, prefix, 'ipv6');
 export function publicMediaAddress(address: string) { const family = isIP(address); if (family === 6 && /^(?:0*:){1,5}ffff:/i.test(address)) return false; return !!family && !denied.check(address, family === 4 ? 'ipv4' : 'ipv6'); }
 /** Resolve and pin public IPs at connection time, including every redirect. No shell or remote FFmpeg URLs. */
-export async function downloadDramaMedia(raw: string, redirects = 0, expiresAt = Date.now() + 45000): Promise<Buffer> {
+export async function downloadDramaMedia(raw: string, redirects = 0, expiresAt = Date.now() + 45000, maxBytes = 60 * 1024 * 1024): Promise<Buffer> {
   if (expiresAt <= Date.now()) throw new Error('素材下载超时');
   const url = new URL(raw);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || redirects > 3 || !['', '80', '443'].includes(url.port)) throw new Error('素材链接不符合媒体下载要求');
@@ -43,10 +44,10 @@ export async function downloadDramaMedia(raw: string, redirects = 0, expiresAt =
         if (options?.all) callback(null, [addresses[0]]); else callback(null, addresses[0].address, addresses[0].family);
       });
     }) as any }, response => {
-      if ([301, 302, 303, 307, 308].includes(response.statusCode || 0) && response.headers.location) { response.resume(); downloadDramaMedia(new URL(response.headers.location, url).href, redirects + 1, expiresAt).then(resolve, reject); return; }
+      if ([301, 302, 303, 307, 308].includes(response.statusCode || 0) && response.headers.location) { response.resume(); downloadDramaMedia(new URL(response.headers.location, url).href, redirects + 1, expiresAt, maxBytes).then(resolve, reject); return; }
       if (response.statusCode !== 200) { response.resume(); reject(new Error('素材下载失败，请检查链接是否已过期')); return; }
       const chunks: Buffer[] = []; let size = 0;
-      response.on('data', chunk => { size += chunk.length; if (size > 60 * 1024 * 1024) request.destroy(new Error('单个源素材超过 60 MB')); else chunks.push(chunk); });
+      response.on('data', chunk => { size += chunk.length; if (size > maxBytes) request.destroy(new Error(`单个素材超过 ${maxBytes / 1024 / 1024} MiB 下载限制`)); else chunks.push(chunk); });
       response.on('end', () => resolve(Buffer.concat(chunks))); response.on('error', reject);
     });
     const deadline = setTimeout(() => request.destroy(new Error('素材下载超时')), Math.max(1, expiresAt - Date.now()));
@@ -180,6 +181,12 @@ export class ShortDramaRenderService {
   async failed(job: Job<RenderJob>) {
     await this.candidates.updateOne({ id: job.data.candidateId, status: { $in: ['pending', 'running'] } }, { $set: { status: 'failed', completedAt: new Date(), error: '成片任务中断。原始镜头保留，请重新导出或联系管理员检查渲染服务。' } });
   }
+  private async uploadRender(ownerId: string, title: string, file: string) {
+    // Reject oversize output on disk before allocating the upload buffer.
+    if ((await fs.stat(file)).size > DRAMA_RENDER_MAX_BYTES) throw new Error('成片超过 200 MiB 导出限制，请降低清晰度或缩短片长后重试');
+    const buffer = await fs.readFile(file);
+    return this.assets.upload(ownerId, { buffer, mimetype: 'video/mp4', originalname: `${title}.mp4` }, 'drama-render');
+  }
   async start(ownerId: string, id: string, revision: number, requestId: string) {
     const project = await this.projects.findOne({ ownerId, id }).lean();
     if (!project) throw new BadRequestException('作品不存在');
@@ -256,9 +263,7 @@ export class ShortDramaRenderService {
         : `[1:a]volume=${plan.settings.musicVolume / 100}[music];[0:a][music]amix=inputs=2:duration=first:normalize=0[audio]`, '-map', '0:v', '-map', '[audio]');
       args.push('-t', String(plan.shots.reduce((sum, s) => sum + s.duration, 0)), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', 'final.mp4');
       await ffmpeg(args);
-      const output = await fs.readFile(join(dir, 'final.mp4'));
-      if (output.length > WORKFLOW_ASSET_MAX_BYTES) throw new Error('成片超过当前素材存储的 20 MB 限制，请降低清晰度或缩短片长后重试');
-      const asset = await this.assets.upload(ownerId, { buffer: output, mimetype: 'video/mp4', originalname: `${plan.title}.mp4` }, 'drama-render');
+      const asset = await this.uploadRender(ownerId, plan.title, join(dir, 'final.mp4'));
       await this.candidates.updateOne({ id: candidateId, projectId }, { $set: { status: 'succeeded', completedAt: new Date(), url: asset.url, text: srtText(plan) } });
       await job.progress(100);
     } catch (error) {

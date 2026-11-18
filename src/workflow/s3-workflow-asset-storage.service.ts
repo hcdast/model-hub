@@ -7,13 +7,13 @@ import { Client } from 'minio';
 import { APP_CONFIG } from '../config/config.module';
 import { AppConfig, WorkflowAssetS3Config, WorkflowAssetS3Provider } from '../config/interfaces/config.interface';
 import { AssetStorageContext, buildAssetStorageKey, normalizeAssetStoragePrefix } from '../common/storage/asset-storage-path';
+import { assetStorageMaxBytes } from '../common/storage/asset-storage-limits';
 
 interface UploadScope {
   controller: AbortController;
   deadline: number;
 }
 
-const MAX_BYTES = 20 * 1024 * 1024;
 // minio 8.0.6 internal/request.js otherwise retries these with uncancellable sleeps.
 const RETRY_STATUSES = new Set([408, 429, 499, 500, 502, 503, 504, 520]);
 
@@ -128,7 +128,7 @@ export class S3WorkflowAssetStorageService {
   }
 
   async upload(buffer: Buffer, context: AssetStorageContext): Promise<string> {
-    if (!this.client || !this.config || !Buffer.isBuffer(buffer) || !buffer.length || buffer.length > MAX_BYTES) {
+    if (!this.client || !this.config || !Buffer.isBuffer(buffer) || !buffer.length || buffer.length > assetStorageMaxBytes(context)) {
       throw new ServiceUnavailableException('Workflow asset storage unavailable');
     }
     let key: string;
@@ -141,7 +141,7 @@ export class S3WorkflowAssetStorageService {
     try {
       await this.uploads.run({ controller, deadline: Date.now() + timeout }, () =>
         // 8.0.6 internally collects both Buffer and Readable inputs into a new
-        // Buffer; the application adds no copy. 20 MiB stays below 64 MiB parts.
+        // Buffer; the application adds no copy. Large exports use SDK multipart uploads.
         this.client!.putObject(this.config!.bucket, key, buffer, buffer.length, { 'Content-Type': context.contentType }));
       if (controller.signal.aborted) throw new Error('Upload deadline exceeded');
       return url;
