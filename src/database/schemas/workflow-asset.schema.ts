@@ -18,6 +18,7 @@ export class WorkflowAsset {
   @Prop() workflowId?: string;
   @Prop() runId?: string;
   @Prop() nodeId?: string;
+  @Prop() aiGenerated?: boolean;
 }
 
 export const WorkflowAssetSchema = SchemaFactory.createForClass(WorkflowAsset);

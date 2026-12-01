@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Drawer, Empty, List, Pagination, Popconfirm, Progress, Space, Spin, Typography } from 'antd';
 import { isAxiosError } from 'axios';
+import { Link } from 'react-router-dom';
 import { workflowAssetsApi, type WorkflowAsset } from '../../services/workflow-assets-api';
 
 interface AssetsPanelProps {
@@ -81,6 +82,7 @@ export function AssetsPanel({ open, nodeId, onClose, onSelect }: AssetsPanelProp
       <Spin spinning={loading}>
         <List dataSource={items} locale={{ emptyText: <Empty description="暂无素材，请上传或从节点成功输出保存" /> }} renderItem={asset => <List.Item key={asset.id} actions={[
           <Button key="select" disabled={uploading || !!deleting} onClick={() => onSelect(asset)}>选择</Button>,
+          ['image', 'video'].includes(asset.kind) ? <Link key="publish" to={`/social?assetId=${encodeURIComponent(asset.id)}`}>发布到平台</Link> : null,
           <Popconfirm key="delete" title="从素材库删除？" description="不会撤销存储链接或其他节点中的引用。" onConfirm={() => remove(asset)}><Button danger loading={deleting === asset.id} disabled={!!deleting && deleting !== asset.id}>删除</Button></Popconfirm>,
         ]}>
           <List.Item.Meta title={<Typography.Text style={{ maxWidth: 190 }} ellipsis={{ tooltip: asset.name }}>{asset.name}</Typography.Text>} description={<Space direction="vertical"><span>{asset.kind}{asset.size ? ` · ${(asset.size / 1024).toFixed(1)} KiB` : ''}{asset.source === 'output-reference' ? ' · 原始输出链接' : ''}</span><a href={asset.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">打开原始素材</a>{asset.text && <Typography.Paragraph ellipsis={{ rows: 2 }} style={{ maxWidth: 190, margin: 0 }}>{asset.text}</Typography.Paragraph>}</Space>} />

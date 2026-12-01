@@ -26,6 +26,9 @@ export default function NotificationBell() {
   const alive = useRef(false);
   const mutating = useRef(false);
   const request = useRef<AbortController>();
+  const list = useRef<HTMLDivElement>(null);
+
+  useEffect(() => { list.current?.scrollTo({ top: 0 }); }, [page, unreadOnly]);
 
   useEffect(() => {
     alive.current = true;
@@ -94,6 +97,7 @@ export default function NotificationBell() {
   }
 
   const content = <section className="portal-notifications" aria-label={t('Notifications')}>
+    <header className="portal-notifications-header">
     <div className="portal-notifications-heading">
       <strong>{t('Notifications')}</strong>
       <Space size="small">
@@ -101,31 +105,34 @@ export default function NotificationBell() {
         <Button size="small" disabled={busy || !count} onClick={() => void acknowledge()}>{t('Mark all as read')}</Button>
       </Space>
     </div>
-    <p className="portal-notifications-hint">{t('Your workflow and short drama results appear here.')}</p>
+    <p className="portal-notifications-hint">{t('Your workflow and short drama results appear here.')} · 平台发布结果</p>
     <label className="portal-notifications-filter">
       <Switch size="small" checked={unreadOnly} disabled={busy} onChange={value => { setUnreadOnly(value); setPage(1); setData(null); }} />
       {t('Unread only')}
     </label>
     {(error || actionError) && <Alert type="error" showIcon message={t('Unable to load or update notifications. Please retry.')} action={<Button size="small" disabled={busy} onClick={() => { setActionError(false); setRevision(value => value + 1); }}>{t('Retry')}</Button>} />}
+    </header>
+    <div className="portal-notifications-list" ref={list}>
     <Spin spinning={loading}>
       {!error && data && data.items.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t(unreadOnly ? 'No unread notifications' : 'No workflow notifications yet')} /> :
         <List dataSource={data?.items || []} renderItem={item => <List.Item className={item.read ? '' : 'portal-notification-unread'}>
           <div className="portal-notification-item">
-            <Space size="small"><Tag color={statusColor[item.status]}>{t(item.type === 'drama_result' ? (item.status === 'succeeded' ? 'Short drama result ready' : 'Short drama needs attention') : statusText[item.status])}</Tag>{!item.read && <Badge status="processing" aria-label={t('Unread')} />}</Space>
+            <Space size="small"><Tag color={statusColor[item.status]}>{item.type === 'social_publish' ? (item.status === 'succeeded' ? '平台作品已发布' : '平台发布需要处理') : t(item.type === 'drama_result' ? (item.status === 'succeeded' ? 'Short drama result ready' : 'Short drama needs attention') : statusText[item.status])}</Tag>{!item.read && <Badge status="processing" aria-label={t('Unread')} />}</Space>
             <strong className="portal-notification-name">{item.workflowName || t('Deleted workflow')}</strong>
             <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString(locale === 'zh' ? 'zh-CN' : locale === 'ja' ? 'ja-JP' : 'en-US')}</time>
             <span className="portal-notification-id">{t('Run ID')}: {item.id}</span>
             <Space wrap>
               {!item.read && <Button size="small" type="link" disabled={busy} onClick={() => void acknowledge(item)}>{t('Mark as read')}</Button>}
-              {item.href && <Button size="small" type="link" disabled={busy} onClick={() => void acknowledge(item, true)}>{t(item.type === 'drama_result' ? 'View short drama' : 'View workflow')}</Button>}
+              {item.href && <Button size="small" type="link" disabled={busy} onClick={() => void acknowledge(item, true)}>{item.type === 'social_publish' ? '查看发布记录' : t(item.type === 'drama_result' ? 'View short drama' : 'View workflow')}</Button>}
             </Space>
           </div>
         </List.Item>} />}
     </Spin>
-    {!!data?.total && <Pagination size="small" current={page} total={data.total} pageSize={8} showSizeChanger={false} disabled={busy || loading} onChange={value => { setPage(value); setData(null); }} />}
+    </div>
+    {!!data?.total && <footer className="portal-notifications-footer"><Pagination size="small" current={page} total={data.total} pageSize={8} showSizeChanger={false} disabled={busy || loading} onChange={setPage} /></footer>}
   </section>;
 
-  return <Popover trigger="click" placement="bottomRight" open={open} onOpenChange={setOpen} content={content}>
+  return <Popover trigger="click" placement="bottomRight" align={{ overflow: { shiftX: true, adjustY: true } }} open={open} onOpenChange={setOpen} content={content}>
     <Badge count={error || actionError ? '!' : count} size="small" overflowCount={99}>
       <Button className="portal-notification-bell" type="text" icon={<BellOutlined />} aria-label={t('Notifications')} aria-expanded={open} title={t(error || actionError ? 'Unable to load or update notifications. Please retry.' : 'Notifications')} />
     </Badge>

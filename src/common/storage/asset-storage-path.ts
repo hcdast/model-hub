@@ -8,6 +8,7 @@ export const ASSET_STORAGE_PATHS = {
   'drama-upload': 'short-drama/uploads',
   'drama-archive': 'short-drama/archives',
   'drama-render': 'short-drama/renders',
+  'social-publish': 'social/published-media',
 } as const;
 
 export type AssetStoragePurpose = keyof typeof ASSET_STORAGE_PATHS;

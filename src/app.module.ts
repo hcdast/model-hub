@@ -20,6 +20,7 @@ import { ProviderHealthModule } from './provider-health/provider-health.module';
 import { BillingModule } from './billing/billing.module';
 import { WorkflowModule } from './workflow/workflow.module';
 import { PortalAuthModule } from './portal-auth/portal-auth.module';
+import { SocialModule } from './social/social.module';
 import { DramaStudioModule } from './drama-studio/studio.module';
 import { resolveProcessType, MONOLITH_PROCESS_TYPE } from './common/process-type.util';
 
@@ -28,6 +29,7 @@ const processType = resolveProcessType(process.env.PROCESS_TYPE);
 function getProcessModules() {
   // 所有进程共享的模块（api, worker, scheduler, admin-server 均加载）
   const shared = [
+    SocialModule,
     AppConfigModule,
     DatabaseModule,
     RedisModule,

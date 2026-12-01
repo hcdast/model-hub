@@ -8,7 +8,7 @@ export interface WorkflowAsset {
   text?: string;
   mimeType?: string;
   size?: number;
-  source?: 'upload' | 'output-reference' | 'output-text' | 'drama-upload' | 'drama-archive' | 'drama-render';
+  source?: 'upload' | 'output-reference' | 'output-text' | 'drama-upload' | 'drama-archive' | 'drama-render' | 'social-publish';
 }
 interface Envelope<T> { code: number; message: string; data: T }
 export interface AssetPage { items: WorkflowAsset[]; total: number; page: number; pageSize: number }

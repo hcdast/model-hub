@@ -17,7 +17,7 @@ import { resolveProcessType } from './common/process-type.util';
 
 async function bootstrap() {
   const processType = resolveProcessType(process.env.PROCESS_TYPE);
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true });
   app.useBodyParser('json', { limit: '10mb' });
   const logger = new Logger('Bootstrap');
   const port = parseInt(process.env.PORT || '3000', 10);

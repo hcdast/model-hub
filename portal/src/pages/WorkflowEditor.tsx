@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
-import { useParams, useSearchParams, useNavigate, UNSAFE_NavigationContext } from 'react-router-dom';
+import { useParams, useSearchParams, useNavigate, Link, UNSAFE_NavigationContext } from 'react-router-dom';
 import ReactFlow, { Node, Edge, Connection, Controls, Background, MiniMap, addEdge, useNodesState, useEdgesState, NodeTypes, BackgroundVariant, useReactFlow, ReactFlowProvider, Viewport } from 'reactflow';
 import 'reactflow/dist/style.css';
 import { Button, Space, message, Input, Spin, Tooltip, Divider, Drawer, Select, List, Alert, Pagination, Modal, Tag } from 'antd';
@@ -463,8 +463,8 @@ function WorkflowEditorInner() {
     if (busyAsset.current) return; busyAsset.current = true;
     const generation = documentGeneration.current;
     try {
-      await workflowAssetsApi.fromOutput({ workflowId: workflowId.current, runId, nodeId });
-      if (isCurrentDocument(generation)) message.success('已保存真实输出到素材库');
+      const saved = await workflowAssetsApi.fromOutput({ workflowId: workflowId.current, runId, nodeId });
+      if (isCurrentDocument(generation)) message.success({ content: <Space>已保存真实输出到素材库{['image', 'video'].includes(saved.data.kind) && <Link to={`/social?assetId=${encodeURIComponent(saved.data.id)}`}>发布到平台</Link>}</Space>, duration: 8 });
     } catch (error) { if (isCurrentDocument(generation)) message.error(errorText(error)); }
     finally { if (isCurrentDocument(generation)) busyAsset.current = false; }
   };

@@ -2,7 +2,7 @@ import portalApi from './auth-api';
 
 export interface PortalNotification {
   id: string;
-  type: 'workflow_run' | 'drama_result';
+  type: 'workflow_run' | 'drama_result' | 'social_publish';
   status: 'succeeded' | 'failed' | 'cancelled';
   workflowName: string | null;
   href: string | null;

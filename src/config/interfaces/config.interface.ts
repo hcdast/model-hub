@@ -40,6 +40,7 @@ export interface PortalAuthConfig {
 }
 
 export interface AppConfig {
+  social?: import('../../social/social.types').SocialConfig;
   portalAuth?: PortalAuthConfig;
   workflowAssetStorage?: WorkflowAssetStorageConfig;
   mongodb: {

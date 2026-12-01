@@ -38,9 +38,12 @@ import { AdminSystemInfoController } from './admin-system-info.controller';
 import { AdminPortalUserController } from './admin-portal-user.controller';
 import { AuditInterceptor } from './interceptors/audit.interceptor';
 import { PortalAuthModule } from '../portal-auth/portal-auth.module';
+import { SocialModule } from '../social/social.module';
+import { AdminSocialController } from './admin-social.controller';
 
 @Module({
   imports: [
+    SocialModule,
     DatabaseModule,
     ApiClientModule,
     ProviderModule,
@@ -55,6 +58,7 @@ import { PortalAuthModule } from '../portal-auth/portal-auth.module';
     BullModule.registerQueue({ name: 'callback' }),
   ],
   controllers: [
+    AdminSocialController,
     AdminAuthController,
     AdminTaskController,
     AdminStatsController,

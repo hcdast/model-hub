@@ -17,6 +17,8 @@ export enum SystemEventType {
   // Account
   ACCOUNT_BALANCE_LOW = 'account_balance_low',
   ACCOUNT_DISABLED = 'account_disabled',
+  SOCIAL_PUBLISH_ALERT = 'social_publish_alert',
+  SOCIAL_PUBLISH_RECOVERED = 'social_publish_recovered',
 }
 
 export enum EventSeverity {

@@ -567,7 +567,15 @@ export const workflowDescriptor: FeatureModuleDescriptor = {
 };
 
 /** All built-in module descriptors */
+export const socialDescriptor: FeatureModuleDescriptor = {
+  moduleKey: 'social', displayName: '发布中心',
+  permissions: [{ resource: 'social', actions: ['read', 'update'], displayNames: { read: '查看平台发布记录', update: '暂停或恢复平台发布' }, module: 'social-management' }],
+  menus: [{ path: '/social', label: '发布中心', icon: 'LinkOutlined', parentKey: 'business', sortOrder: 40, requiredPermission: 'social:read' }],
+  audit: [{ controllerName: 'AdminSocialController', resourceType: 'social' }],
+};
+
 export const builtInDescriptors: FeatureModuleDescriptor[] = [
+  socialDescriptor,
   overviewDescriptor,
   userDescriptor,
   roleDescriptor,

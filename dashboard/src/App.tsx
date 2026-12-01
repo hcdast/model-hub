@@ -57,6 +57,7 @@ const SystemInfoPage = lazy(() => import('./pages/SystemInfo'));
 const MenusPage = lazy(() => import('./pages/Menus'));
 const PortalUsersPage = lazy(() => import('./pages/PortalUsers'));
 const WorkflowManagementPage = lazy(() => import('./pages/WorkflowManagement'));
+const SocialPublishingPage = lazy(() => import('./pages/SocialPublishing'));
 const NotFoundPage = lazy(() => import('./pages/NotFound'));
 
 const { Header, Sider, Content } = Layout;
@@ -522,6 +523,7 @@ function AppLayout() {
             <Route path="/api-clients" element={<PermissionRoute permission="api-client:read"><ApiClientsPage /></PermissionRoute>} />
             <Route path="/api-keys" element={<Navigate to="/api-clients" replace />} />
             <Route path="/workflows" element={<PermissionRoute permission="workflow:read"><WorkflowManagementPage /></PermissionRoute>} />
+            <Route path="/social" element={<PermissionRoute permission="social:read"><SocialPublishingPage /></PermissionRoute>} />
             {/* 计费与成本路由 */}
             <Route path="/billing/records" element={<PermissionRoute permission="billing:read"><BillingRecordsPage /></PermissionRoute>} />
             <Route path="/billing/wallets" element={<PermissionRoute permission="billing:read"><WalletManagementPage /></PermissionRoute>} />

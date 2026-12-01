@@ -1,0 +1,27 @@
+groups:
+  - name: social-publishing
+    rules:
+      - alert: SocialPublishingCriticalIssue
+        expr: (max by (platform, check) (modelhub_social_issue_count{check=~"unknown|worker|scheduler|media_tools"}) > 0) and on () (max(modelhub_social_enabled) == 1)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: '发布中心出现严重异常：{{ $labels.platform }} / {{ $labels.check }}'
+          description: '请查看发布中心运营页面；结果不明的作品禁止自动重新投稿。'
+      - alert: SocialPublishingWarning
+        expr: (max by (platform, check) (modelhub_social_issue_count{check=~"backlog|needs_auth|auth_expiry"}) > 0) and on () (max(modelhub_social_enabled) == 1)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: '发布中心需要处理：{{ $labels.platform }} / {{ $labels.check }}'
+          description: '请检查调度积压、暂停范围和平台账号授权。'
+      - alert: SocialPublishingMonitorStale
+        expr: (time() - max(modelhub_social_snapshot_timestamp_seconds) > 120) and on () (max(modelhub_social_enabled) == 1)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: '发布中心监控快照超过两分钟未更新'
+          description: '请检查 API、后台、Redis 和 MongoDB；该告警由外部监控评估。'

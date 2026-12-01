@@ -1,0 +1,10 @@
+.social-page { max-width: 1280px; margin: auto; padding: 32px; }
+.social-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 24px; }
+.social-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin: 20px 0; }
+.social-post { width: 100%; margin-bottom: 16px; }
+.social-target { padding: 16px 0; border-top: 1px solid #ffffff18; margin-top: 12px; }
+.social-target p { overflow-wrap: anywhere; }
+.social-target-fields { display: grid; gap: 12px; padding-top: 12px; }
+.social-preview { display: flex; flex-wrap: wrap; gap: 16px; }
+.social-preview img, .social-preview video { max-width: 100%; max-height: 300px; }
+@media (max-width: 720px) { .social-page { padding: 16px; } .social-heading { align-items: flex-start; flex-direction: column; } }

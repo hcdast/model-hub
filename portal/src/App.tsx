@@ -27,6 +27,7 @@ const Models = lazy(() => import('./pages/Models'));
 const ModelDocs = lazy(() => import('./pages/ModelDocs'));
 const ShortDramaStudio = lazy(() => import('./pages/ShortDramaStudio'));
 const Works = lazy(() => import('./pages/Works'));
+const Social = lazy(() => import('./pages/Social'));
 const Create = lazy(() => import('./pages/Create'));
 const DramaTemplateDetail = lazy(() => import('./pages/DramaTemplateDetail'));
 
@@ -76,6 +77,7 @@ function App() {
           <Route path="/models/:id" element={<AppLayout><ModelDocs /></AppLayout>} />
           <Route path="/docs" element={<AppLayout><ModelDocs /></AppLayout>} />
           <Route path="/works" element={<AppLayout><Works /></AppLayout>} />
+          <Route path="/social" element={<ProtectedRoute><AppLayout><Social /></AppLayout></ProtectedRoute>} />
           <Route path="/create" element={<AppLayout><Create /></AppLayout>} />
           <Route path="/short-dramas" element={<WorksRedirect type="short-drama" />} />
           <Route path="/drama-templates/:id" element={<AppLayout><DramaTemplateDetail /></AppLayout>} />

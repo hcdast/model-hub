@@ -13,6 +13,7 @@ import { PortalAuthService } from './portal-auth.service';
 import { ResponseTransformInterceptor } from '../common/interceptors/response-transform.interceptor';
 import { ShortDramaProject, ShortDramaProjectSchema, ShortDramaCandidate, ShortDramaCandidateSchema } from '../short-drama/drama.schema';
 import { emptyDramaPlan } from '../short-drama/drama.types';
+import { SocialPublishTarget, SocialPublishTargetSchema } from '../database/schemas/social.schema';
 
 describe('Portal notifications (HTTP + MongoDB)', () => {
   let mongo: MongoMemoryServer;
@@ -23,6 +24,7 @@ describe('Portal notifications (HTTP + MongoDB)', () => {
   let base: string;
   let workflowId: string;
   let drama: Model<ShortDramaCandidate>, projects: Model<ShortDramaProject>;
+  let social: Model<SocialPublishTarget>;
   const auth = {
     verifyAccessToken: (token: string) => {
       if (!['owner-a', 'owner-b', 'disabled'].includes(token)) throw new Error();
@@ -39,6 +41,7 @@ describe('Portal notifications (HTTP + MongoDB)', () => {
         { name: Workflow.name, schema: WorkflowSchema },
         { name: ShortDramaCandidate.name, schema: ShortDramaCandidateSchema },
         { name: ShortDramaProject.name, schema: ShortDramaProjectSchema },
+        { name: SocialPublishTarget.name, schema: SocialPublishTargetSchema },
       ])],
       controllers: [PortalNotificationController],
       providers: [PortalNotificationService, PortalJwtGuard, { provide: PortalAuthService, useValue: auth }],
@@ -46,6 +49,7 @@ describe('Portal notifications (HTTP + MongoDB)', () => {
     runs = module.get(getModelToken(WorkflowRun.name));
     workflows = module.get(getModelToken(Workflow.name));
     service = module.get(PortalNotificationService);
+    social = module.get(getModelToken(SocialPublishTarget.name));
     drama = module.get(getModelToken(ShortDramaCandidate.name)); projects = module.get(getModelToken(ShortDramaProject.name));
     app = module.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
@@ -56,13 +60,26 @@ describe('Portal notifications (HTTP + MongoDB)', () => {
 
   afterAll(async () => { await app?.close(); await mongo?.stop(); });
   beforeEach(async () => {
-    await Promise.all([runs.deleteMany({}), workflows.deleteMany({}), drama.deleteMany({}), projects.deleteMany({})]);
+    await Promise.all([runs.deleteMany({}), workflows.deleteMany({}), drama.deleteMany({}), projects.deleteMany({}), social.deleteMany({})]);
     const workflow = await workflows.create({ name: 'Owned workflow', creatorId: 'owner-a', nodes: [], edges: [] });
     workflowId = String(workflow._id);
   });
 
   const request = (path = '', method = 'GET', user = 'owner-a') => fetch(base + path, {
     method, headers: user ? { Authorization: `Bearer ${user}` } : {},
+  });
+  it('发布通知隔离归属并持久化已读状态，后续公开结果产生新通知', async () => {
+    const id = randomUUID();
+    await social.create({ id, postId: randomUUID(), ownerId: 'owner-a', accountId: randomUUID(), platform: 'douyin', authVersion: 1,
+      mode: 'direct', title: '平台作品', timezone: 'Asia/Shanghai', scheduledAt: new Date(), notificationAt: new Date(), status: 'unknown', shareId: 'private-share', errorMessage: 'private-error' });
+    expect(await service.unreadCount('owner-a')).toBe(1); expect(await service.unreadCount('owner-b')).toBe(0);
+    const page = await service.list('owner-a', 1, 8);
+    expect(page.items[0]).toMatchObject({ type: 'social_publish', status: 'failed', workflowName: '平台作品', href: '/social?tab=posts' });
+    expect(JSON.stringify(page)).not.toMatch(/private-share|private-error/);
+    await expect(service.markRead('owner-b', id)).rejects.toThrow('not found');
+    await service.markRead('owner-a', id); expect(await service.unreadCount('owner-a')).toBe(0);
+    await social.updateOne({ id }, { $set: { status: 'published', notificationRead: false, notificationAt: new Date() } });
+    expect(await service.unreadCount('owner-a')).toBe(1); await service.markAllRead('owner-a'); expect(await service.unreadCount('owner-a')).toBe(0);
   });
   const makeRun = (override: Partial<WorkflowRun> = {}) => runs.create({
     runId: randomUUID(), workflowId, workflowVersion: 0, triggerId: 'owner-a', parentTaskId: randomUUID(),
@@ -133,6 +150,34 @@ describe('Portal notifications (HTTP + MongoDB)', () => {
     }
     expect((await request('/bad-id/read', 'PUT')).status).toBe(400);
     expect((await request(`/${randomUUID()}/read`, 'PUT')).status).toBe(404);
+  });
+  it('only resolves owned names on the requested mixed notification page', async () => {
+    await makeRun({ runId: 'old-run', completedAt: new Date(1000) });
+    const projectId = randomUUID();
+    await projects.create({ id: projectId, ownerId: 'owner-a', plan: { ...emptyDramaPlan(), title: '当前作品' } });
+    await drama.create({ id: randomUUID(), ownerId: 'owner-a', projectId, kind: 'export', targetId: 'project', source: 'render', status: 'succeeded', completedAt: new Date(2000) });
+    const workflowFind = jest.spyOn(workflows, 'find'), projectFind = jest.spyOn(projects, 'find');
+    try {
+      const first = await service.list('owner-a', 1, 1);
+      expect(first).toMatchObject({ total: 2, unreadCount: 2, items: [{ type: 'drama_result', workflowName: '当前作品' }] });
+      expect(workflowFind).not.toHaveBeenCalled();
+      expect(projectFind).toHaveBeenCalledWith({ ownerId: 'owner-a', id: { $in: [projectId] } });
+      workflowFind.mockClear(); projectFind.mockClear();
+      const second = await service.list('owner-a', 2, 1);
+      expect(second.items[0]).toMatchObject({ id: 'old-run', href: `/workflows/${workflowId}` });
+      expect(projectFind).not.toHaveBeenCalled();
+      expect(workflowFind).toHaveBeenCalledWith({ creatorId: 'owner-a', _id: { $in: [workflowId] } });
+    } finally { workflowFind.mockRestore(); projectFind.mockRestore(); }
+  });
+  it('starts both unread counts before waiting for either source', async () => {
+    let resolveRuns!: (count: number) => void;
+    const runsCount = new Promise<number>(resolve => { resolveRuns = resolve; });
+    const dramaCount = jest.fn(() => ({ exec: () => Promise.resolve(3) }));
+    const isolated = new PortalNotificationService({ countDocuments: () => ({ exec: () => runsCount }) } as any, {} as any, { countDocuments: dramaCount } as any);
+    const pending = isolated.unreadCount('owner-a');
+    try { expect(dramaCount).toHaveBeenCalledWith(expect.objectContaining({ ownerId: 'owner-a' })); }
+    finally { resolveRuns(2); }
+    await expect(pending).resolves.toBe(5);
   });
   it('merges drama completions with workflow results and persists owner-scoped read state', async () => {
     await makeRun({ completedAt: new Date(Date.now() - 10000) });

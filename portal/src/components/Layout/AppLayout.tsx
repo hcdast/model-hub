@@ -14,6 +14,7 @@ const navItems = [
   { path: '/', label: 'Home', icon: <HomeOutlined /> },
   { path: '/works', label: 'My works', icon: <AppstoreOutlined /> },
   { path: '/create', label: 'Start creating', icon: <VideoCameraOutlined /> },
+  { path: '/social', label: '发布中心', icon: <VideoCameraOutlined /> },
   { path: '/discover', label: 'Discover', icon: <CompassOutlined /> },
   { path: '/models', label: 'Models', icon: <ApiOutlined /> },
   { path: '/docs', label: 'Model docs', icon: <BookOutlined /> },

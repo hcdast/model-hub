@@ -1,0 +1,16 @@
+.social-asset-picker { min-width: 0; }
+.social-asset-picker > .ant-select { width: 100%; }
+.social-asset-option { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 6px 0; }
+.social-asset-thumbnail { position: relative; display: flex; align-items: center; justify-content: center; flex: 0 0 80px; height: 52px; overflow: hidden; border-radius: 6px; background: #11121e; font-size: 24px; color: #a5b4fc; }
+.social-asset-thumbnail img, .social-asset-thumbnail video { width: 100%; height: 100%; object-fit: cover; }
+.social-asset-play { position: absolute; padding: 3px; border-radius: 50%; background: #0009; color: #fff; font-size: 18px; }
+.social-asset-description { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
+.social-asset-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.social-asset-description small { color: #94a3b8; font-size: 12px; }
+.social-asset-selection { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 12px; margin-top: 12px; }
+.social-asset-card { min-width: 0; overflow: hidden; border: 1px solid #94a3b829; border-radius: 8px; }
+.social-asset-preview { position: relative; display: flex; align-items: center; justify-content: center; height: 160px; background: #10111c; color: #94a3b8; }
+.social-asset-preview .ant-image { display: block; width: 100%; height: 100%; }
+.social-asset-preview img, .social-asset-preview video { width: 100%; height: 100%; object-fit: contain; }
+.social-asset-order { position: absolute; top: 8px; left: 8px; display: grid; place-items: center; min-width: 24px; height: 24px; padding: 0 6px; border-radius: 6px; background: #4f46e5; color: #fff; pointer-events: none; }
+.social-asset-card-info { display: flex; align-items: center; gap: 8px; padding: 10px; }
