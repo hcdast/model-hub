@@ -7,9 +7,441 @@
 ## 阅读导航
 
 - [系统架构与执行机制](#architecture)
+- [短剧技术实现文档（当前工作室）](#drama-studio-implementation)
+- [平台发布中心配置与接口](#social-publishing)
 - [模块与数据结构](#structures)
 - [配置、部署与数据库迁移](#deployment)
 - [模块权限、菜单与审计](#module-registry)
+
+<a id="drama-studio-implementation"></a>
+
+## 短剧技术实现文档
+
+**分析日期：2026-11-26。基线：HEAD `0c425f4` 加当前工作区已暂存、未暂存和新增源码。** 本章按实际路由和调用链分析，不代表这些工作区变更已提交、部署或完成真实供应商验收。面向研发、测试及运维；用户操作见[短剧用户使用文档](interaction.md#drama-studio-user-guide)。
+
+本章导航：[范围](#studio-tech-scope) · [架构](#studio-tech-architecture) · [数据与约束](#studio-tech-data) · [关键流程](#studio-tech-flows) · [接口](#studio-tech-api) · [合成](#studio-tech-render) · [部署与排障](#studio-tech-operations) · [验证及问题](#studio-tech-verification)。
+
+<a id="studio-tech-scope"></a>
+
+### 1. 当前功能与新旧边界
+
+当前 `/create` 由 `StudioHome` 承载，`/short-dramas/:id` 由 `StudioWorkspace` 承载。核心接口是 `/v1/drama-studio`，核心数据在 `drama_studio_projects` 和 `drama_studio_records`。项目创建不迁移旧 `plan`，也不复用旧五步阶段状态。
+
+| 能力 | 当前实现 | 关键边界 |
+| --- | --- | --- |
+| 导入剧本 | 粘贴、UTF-8 TXT/Markdown、格式提取、AI 精细拆解、制作清单确认 | 格式提取免费；AI 拆解先报价确认；原文保留 |
+| 灵感创作 | 文本模型生成完整剧本，返回首页编辑后再解析 | 文本草稿成功不代表已建立工程或生成媒体 |
+| 直接画布 | 建立含第 1 集的空工程，先建资产和镜头，后补剧本 | 目标集数是创作设置，不会自动建立对应数量空集 |
+| 多集制作 | 切换/增加剧集；角色、场景、道具共享；镜头和混音按集 | 同名同类型资产复用，不能依名称认定不同人物应合并 |
+| 四阶段工作区 | 角色与场景、分镜、试拍与制作、成片 | 阶段是前端导航，不是必须逐级推进的数据库状态机 |
+| 三种视图 | 自由画布、制作列表、时间线 | 共用工程；画布位置和隐藏状态不改变播放顺序 |
+| 素材制作 | 图片、视频、配音、音乐、文字；生成及上传均保留候选 | 只有显式选用的成功候选才成为当前素材 |
+| 动态对白 | 本镜已选配音驱动视频、保留同步视频原声、记录配音版本 | 仅支持明确声明音频输入的模型通道，不承诺自动口型质量 |
+| Agent | 精确定位、确定指令快捷计划、文本模型规划、预览后应用 | 仅允许既有目标上的白名单命令；生成需要另行报价确认 |
+| 交付 | 正式动态 MP4、分镜预览 MP4、分镜 JSON、独立 SRT | 正式成片有动作/口型复核和动态时长检查；字幕不烧录 |
+| 工程恢复 | revision 冲突保护、文本会话草稿、原请求核实、媒体重读 | 会话草稿不是跨设备备份；恢复旧请求与创建新任务不同 |
+
+旧 `src/short-drama` 仍由 `WorkflowModule` 注册控制器、数据模型和合成服务，也为新版提供安全下载及媒体识别等公共能力。旧项目预算、角色绑定音色、三视图专用流程、阶段模板、高级流程回传、模板投稿等逻辑不能直接视为新版工作室能力。新版没有项目删除、资产删除、团队共享、任意多轨精剪或旧工程迁移接口。
+
+发现页仍可浏览短剧模板；采用模板的当前实现是把角色和镜头描述转为文本，暂存到首页并进入导入流程，不是复制旧工程、模型配置或选片。新版成片视图没有直接发布到平台按钮；如需发布，应在独立发布中心选择已保存素材。该边界见 [模板采用 Hook](../portal/src/hooks/useDramaTemplateCopy.ts)、[成片界面](../portal/src/components/Studio/StudioProduction.tsx) 和 [模块注册](../src/workflow/workflow.module.ts)。
+
+<a id="studio-tech-architecture"></a>
+
+### 2. 架构、组件与依赖
+
+```mermaid
+flowchart TD
+  UI[StudioHome / StudioWorkspace] --> API[StudioController\nBearer + PortalJwtGuard]
+  API --> SVC[StudioService\n工程与记录编排]
+  SVC --> DOMAIN[纯域函数\n命令、版本、引用、指纹]
+  SVC --> DB[(MongoDB\nprojects / records)]
+  SVC --> GW[StudioGateway\n目录、权限、参数、价格]
+  GW --> REF[StudioReferenceService\n图片适配 / 驱动音频对齐]
+  GW --> TASK[TaskService\n幂等、预留、任务队列]
+  TASK --> PROVIDER[平台供应商执行及状态同步]
+  TASK --> BILL[网页执行钱包 / BillingAdapter]
+  API --> RENDER[StudioRenderService]
+  RENDER --> REDIS[(Bull drama-studio-render)]
+  REDIS --> FFMPEG[合成消费者\nFFmpeg / FFprobe]
+  FFMPEG --> STORAGE[WorkflowAssetService\n素材记录与对象存储]
+  REF --> STORAGE
+```
+
+| 源码入口 | 职责 |
+| --- | --- |
+| [studio.types.ts](../src/drama-studio/studio.types.ts) | 无运行环境依赖的共享 TypeScript 线协议；前端直接引用 |
+| [studio.controller.ts](../src/drama-studio/studio.controller.ts) / [studio.guard.ts](../src/drama-studio/studio.guard.ts) | DTO、文件接收、显式 Bearer、门户登录校验、业务响应 |
+| [studio.domain.ts](../src/drama-studio/studio.domain.ts) | 工程初始化、命令 reducer、容量、引用校验、依赖复核、语义/节点指纹 |
+| [studio.parser.ts](../src/drama-studio/studio.parser.ts) / [studio-script-format.ts](../src/drama-studio/studio-script-format.ts) | 格式识别、本地解析、AI 提示和结构校验、原文保留 |
+| [studio.agent.ts](../src/drama-studio/studio.agent.ts) | 数字/中文镜头地址、快捷指令、模型规划协议、计划校验 |
+| [studio.service.ts](../src/drama-studio/studio.service.ts) | Mongo 持久化、CAS、报价、提交恢复、候选同步和采用、Agent 应用 |
+| [studio.gateway.ts](../src/drama-studio/studio.gateway.ts) | 动态模型目录、账号权限、供应商认证、参数映射、报价冻结、TaskService 适配 |
+| [studio-reference.service.ts](../src/drama-studio/studio-reference.service.ts) | 原图不变的参考图缩放/压缩、音频补静音、适配缓存 |
+| [studio-quality.ts](../src/drama-studio/studio-quality.ts) | 声音模式推断、表演复核指纹、正式成片前置检查 |
+| [studio.render.ts](../src/drama-studio/studio.render.ts) | 导出快照、Bull 作业、顺序合成、混音、SRT、失败阶段 |
+| [studio-media-tools.ts](../src/drama-studio/studio-media-tools.ts) / [studio-media-cache.ts](../src/drama-studio/studio-media-cache.ts) | 媒体工具路径、按 owner 隔离的合成素材 LRU |
+| [useStudioProject.ts](../portal/src/hooks/useStudioProject.ts) | 前端单一工程状态、编辑互斥、轮询、旧响应抑制、失败刷新 |
+| [Studio 组件目录](../portal/src/components/Studio/) / [studio-api.ts](../portal/src/services/studio-api.ts) | 首页、画布、属性/候选、剧本、Agent、生产/交付及 REST 客户端 |
+
+后端采用 NestJS、Mongoose、Bull/Redis；前端采用 React、Ant Design、React Flow、React Router。生成和资金通过既有平台服务执行，不在工作室内直接调用供应商 API 或维护独立钱包。
+
+<a id="studio-tech-data"></a>
+
+### 3. 数据模型、关系与容量
+
+#### 3.1 集合与索引
+
+`drama_studio_projects` 保存 `{ id, ownerId, revision, data, appliedPlans, createdAt, updatedAt }`。`id` 唯一，`ownerId` 有索引，复合索引为 `{ ownerId: 1, updatedAt: -1 }`。顶层 `revision` 用于 CAS，`data.revision` 随保存同步递增；`appliedPlans` 记录已执行计划 ID。
+
+`drama_studio_records` 保存 `{ id, ownerId, kind, projectId?, status, data, billingKey?, leaseUntil?, createdAt, updatedAt }`。`id` 唯一，`ownerId`、`projectId` 有索引，复合索引为 `{ ownerId: 1, projectId: 1, kind: 1 }`。`kind` 为 `draft / quote / candidate / agent / export`。`billingKey` 默认 `select: false`，服务只按专门 View 返回安全字段。当前没有 TTL 索引，报价/计划的过期是执行校验，不会自动清除历史记录。
+
+#### 3.2 工程文档
+
+| 对象 | 主要字段及语义 |
+| --- | --- |
+| `StudioProject` | `id/title/revision`、`settings`、`episodes[]`、`nodes[]`、`shots[]`、`layout`、`hidden[]`、创建/更新时间 |
+| `StudioSettings` | `genre/style/ratio/episodeCount`；默认“悬疑 / 电影写实 / 9:16 / 1” |
+| `StudioEpisode` | `id/title`、`script`、`mix`；集 ID 是引用依据，集序号只用于显示和地址解析 |
+| `StudioScript` | `text/revision/parsedRevision/versions[]`；历史记录包含旧版本号、原文和保存时间 |
+| `StudioMix` | `voiceVolume/originalVolume/musicVolume/musicNodeId?`；默认 100/100/20，单位百分比 |
+| `StudioNode` | `id/type/name/description/episodeId?/shotId?/refs[]/selectedCandidateId?/version/needsReview` |
+| `StudioShot` | `id/episodeId/title/description/dialogue/speaker/duration/order/sourceLine?/scriptRevision/needsReview`，以及 `imageNodeId/videoNodeId/voiceNodeId` |
+| 镜头生产字段 | `speechMode=dialogue/voiceover/silent`、`visualMode=motion/still`、`audioSource=voice/video`、`performanceReview?` |
+| `layout/hidden` | 节点几何位置与画布隐藏 ID；隐藏不删除，不影响镜头 `order` |
+
+角色 `character`、场景 `scene`、道具 `prop` 创建为全剧资产，没有 `episodeId`；画面 `image`、视频 `video`、配音 `voice`、音乐音效 `audio`、文字 `text` 通常属于某集。新增镜头同时创建画面/视频/配音三节点，视频默认引用画面为 `first-frame`。自由图片/视频可创建镜头，或绑定本集尚未选用对应素材的已有镜头。
+
+引用采用 `{ nodeId, purpose }`，用途为 `identity / space / composition / first-frame / voice / prop`。禁止自引用、递归环、重复引用同节点及跨集镜头素材引用。角色身份需指向角色、空间需指向场景、首帧需指向画面。域层允许声音引用到角色或配音，但当前实际视频报价要求 `voice` 用途指向已选用并复核的配音节点；没有任意角色声音克隆映射。
+
+#### 3.3 候选及私有记录
+
+候选 View 包括 `id/projectId/nodeId/status/url?/text?/error?/taskId?/inputFingerprint/createdAt/audioBinding?`。`audioBinding={nodeId,candidateId}` 固定驱动视频所用配音版本。私有 `data` 还保留报价 ID、模型快照、媒体类型、上传素材 ID 等。
+
+报价私有记录保存冻结模型、每项候选 ID/输入/费用/节点指纹、引用说明、模式和过期时间。Agent 私有记录保存冻结上下文或完整计划。导出记录保存冻结的 `snapshot`、`srt/progress/url/error/assetId`，不会因后续编辑自动改变历史成片。
+
+#### 3.4 当前硬限制
+
+| 项目 | 当前限制 | 来源/说明 |
+| --- | --- | --- |
+| 工程名称 / 题材 / 风格 | 120 / 80 / 2000 字符 | 创作设置与 reducer |
+| 导入原文 | 1–300000 字符；首页文本文件不超过 2 MiB | TXT/Markdown，UTF-8；不是 DOCX/PDF 导入 |
+| 灵感 / Agent 输入 | 1–12000 字符 | `analysis` 文本拆解允许 300000 字符 |
+| 工程容量 | 最多 100 集、1500 节点、500 镜头、JSON 12 MiB | 三节点/镜头还会占用节点额度，不能独立用满所有上限 |
+| 单镜目标时长 | 1–120 秒 | 新增默认 5 秒；模型可用时长还受参数契约限制 |
+| 本地解析单集资产 | 角色、场景、道具各最多 100 项 | AI 返回各类资产数组同样最多 100 项 |
+| 引用 / 手工命令 | 每节点最多 20 引用；每请求 1–80 命令 | 一次 reducer 校验成功才保存 |
+| 普通生成 / Agent 计划 | 同类型节点 1–12 项；计划最多 50 命令、12 生成目标 | 工具栏视频快捷批次最多 4 镜 |
+| 文本历史 | 每集保留最近 5 个旧原文版本 | 无整个工程版本回滚接口 |
+| 素材上传 | multipart 拦截 60 MiB；公共服务媒体实际最大 20 MiB、文本 1 MiB | 新版调用默认 `assets.upload`；必须按更小的有效限制使用 |
+| 单次导出 | 本集 1–120 镜头、总时长不超过 1800 秒 | 工程能保存更多镜头，不代表一集可全部导出 |
+| 导出资源 | 累计读取素材最多 512 MiB；成片最多 200 MiB | 缓存命中仍计入本次素材量 |
+| 查询返回 | 工程最近 100；候选最近 2000；导出全工程最近 20 | 未提供分页；前端再按集筛导出 |
+
+HTTP JSON 请求上限另为 10 MB；网关、模型参数、存储和内存限制也会生效，工程 12 MiB 上限不是任意单次请求均可达到的承诺。
+
+<a id="studio-tech-flows"></a>
+
+### 4. 核心流程与一致性机制
+
+#### 4.1 剧本、拆解与工程创建
+
+1. 首页识别 `screenplay/prose`。出现人物/场景等字段、标准场次头或足够规范的对白行时按剧本处理；小说/散文默认建议并开启 AI 精细拆解，用户可以关闭。
+2. 免费 `POST /drafts` 调用 `parseScript`，按集标题切分；提取人物、场景、道具、音效/音乐参考、单人对白和原文行号。引号内不按句号任意断开。小说的格式解析仅是原文片段，不伪装为语义分镜。
+3. AI 拆解走 `text-quotes(mode=analysis)`，提示词要求返回结构化 JSON；校验集数、资产定义、说话人/场景引用、镜头时长和原文行号。导入原文由服务保存，不接受模型用改写文本替换原文。
+4. `【篇外…` 或 `[参考开始]` 后内容保存在原文中，但不进入拍摄片段和 AI 拆解正文。
+5. 用户确认清单后，草稿中预先分配的 `projectId` 创建工程。唯一索引与重复键处理保证重复确认/并发确认返回同一工程。
+6. 灵感模式先生成可编辑剧本，随后进入导入；画布模式直接创建空工程。即使 `episodeCount=10`，空工程仍先只有第 1 集。
+
+已有工程的剧本先通过 `script.save` 保存，校验工程 revision 和原文 `scriptRevision`，旧原文进入最多五项历史。保存只标记关联镜头及媒体待复核，不自动修改镜头文本。单集“解析为制作清单”只适用于尚无镜头的一集；草稿原文必须与当前保存原文完全一致，且只包含一集，避免覆盖已制作内容。
+
+#### 4.2 命令、并发与版本
+
+所有手工编辑和 Agent 修改最终进入 `applyCommands`。reducer 对工程深拷贝，验证命令与关系后返回结果；`persist` 使用 `{ownerId,id,revision:expectedRevision}` 条件更新，成功才递增版本，失败返回并发冲突。API DTO 禁止额外顶层字段；命令类型及字段内容另由域逻辑验证，不应认为 TypeScript 类型本身提供运行时校验。
+
+前端 `useStudioProject` 在当前页面内互斥执行写操作，轮询每 3.5 秒刷新，丢弃比当前 revision 更旧的响应；失败后尝试刷新并保留原错误。多窗口仍由服务端 CAS 防止覆盖，不提供冲突自动合并。
+
+| 变化 | 当前传播行为 |
+| --- | --- |
+| 节点名称/描述/引用变化 | 节点版本递增，自身及递归依赖节点/关联镜头标记待复核 |
+| 项目设置变化 | 全部节点版本递增并待复核，全部镜头待复核 |
+| 剧本保存 | 本集镜头及对应画面/视频/配音待复核；已选素材保留 |
+| 镜头内容变化 | 对应媒体节点及镜头待复核；仅制作模式字段变化时主要失效视频 |
+| 选用新候选 | 当前选择更新，节点版本递增，下游递归待复核 |
+| 移动/隐藏节点 | 工程 revision 可变，语义指纹不变，播放顺序不变 |
+| `review.accept` | 清除指定标记；镜头记录当前剧本 revision，不自动重新生成 |
+
+`semanticFingerprint` 排除 `layout/hidden/revision/updatedAt`，用于保守冻结整个 Agent 工程上下文。`nodeFingerprint` 包括目标内容、镜头内容、设置、递归上游描述/版本/选用候选；不把镜头排序和复核标记作为生成语义。表演复核另有 `performanceFingerprint`，绑定目标镜头制作方式及三节点版本/选片。
+
+#### 4.3 模型目录与输入适配
+
+模型读取实时 Mongo 配置，按账号策略过滤；禁用模型不返回。目录显示已注册适配器、供应商启停和可用认证账号检查结果，缺配置时保留不可用原因。报价/提交重新做权限与运行配置检查，不能凭前端可见就绕过服务端限制。
+
+| 节点类型 | 支持模型类型 |
+| --- | --- |
+| 角色、场景、道具、画面 | `textToImage / imageToImage` |
+| 视频 | `imageToVideo / textToVideo` |
+| 配音 / 音乐音效 / 文字 | `tts / music / textGenerate` |
+
+输入组装顺序为配置默认值 → 用户声明且未隐藏的参数 → 服务生成的 prompt/text、画幅、时长和真实参考。未知参数、隐藏参数和原型相关键被拒绝。TTS 优先写 `text`；模型声明 `aspect_ratio` 时写入项目画幅。声明数值枚举 `duration` 时优先选择不短于目标的最小可用值，再按统一参数规则校验。
+
+图片参考只接受已成功、已选用的图片候选，字段映射为复数 `images/image_urls/reference_images` 或单数 `image/image_url/start_image/first_frame_image`。单图模型不能静默丢弃多参考。约束要求缩小图片时生成等比副本，不裁剪、不放大、不替换工程原图；大体积不透明图片可在允许 JPEG 时转存，透明图片保留透明。适配缓存按 owner、URL、约束区分，最多 64 项、10 分钟。
+
+配音驱动仅针对视频，要求唯一声音引用、已选用且已复核的配音。支持 `audio_url/audios/driving_audio` 中显式 `media.kind=audio` 的字符串/数组参数；必须接受 WAV，且不能关闭声音生成。服务将音频补静音到生成目标时长，输出 48 kHz 单声道 WAV，不加速、不切掉语音；源配音超出目标时长 0.05 秒以上会拒绝。适配文件最多 15 MiB，还需满足模型约束。最终候选记录 `audioBinding`。
+
+#### 4.4 报价、计费及提交恢复
+
+```mermaid
+sequenceDiagram
+  participant U as 用户
+  participant S as StudioService
+  participant G as StudioGateway
+  participant T as TaskService
+  U->>S: 请求同类型节点报价
+  S->>G: 权限、参考、参数、价格校验
+  G-->>S: 冻结模型、实际输入、各项费用
+  S-->>U: 5分钟有效报价
+  U->>S: 确认原报价ID
+  S->>S: 校验指纹并获取120秒提交租约
+  S->>G: 获取网页执行计费身份
+  loop 每个候选
+    S->>T: studio:报价ID:候选ID + 授权费用
+    T-->>S: 稳定taskId
+    S->>S: 持久化候选与taskId
+  end
+  S-->>U: candidateIds
+  U->>S: 轮询工程或报价
+  S->>T: 查询平台任务状态
+  S-->>U: 候选终态与结果
+  U->>S: 显式选用candidateId
+```
+
+报价有效期 5 分钟；冻结 `model_id/model_type/provider/revision/params/params_rules/pricing/unit_price_map/output_schema` 等配置指纹和每项输入。未开始提交的报价在过期、价格/模型配置变化、节点或引用变化后拒绝确认。仅移动画布不会使报价过期。
+
+**当前新版调用传入 `{ reserveEstimate: true, maxCharge: item.cost }`。** 账户按估算预留，`BillingAdapter` 计算实际用量费用后以该 `maxCharge` 封顶；不是旧文档描述的普通短剧“无单次封顶”路径。仅查看报价不创建模型任务；实际确认通过 `ensureExecutionBillingKey` 绑定网页执行钱包，无需用户先建立开发者 API Key。工作室没有旧版 `budgetLimit/budgetHolds` 项目预算接口。
+
+报价状态为 `quoted → submitting → complete`；这里 `complete` 表示提交编排结束，不表示模型已经完成。明确提交前校验失败可进入 `failed`。每项候选先通过 upsert 固定 ID，再用稳定幂等键创建平台任务。未知响应保留可恢复请求，租约过期或失败释放后允许继续核实同一报价；已有 `taskId` 项会跳过。批次不是数据库全事务，前面已提交任务不会因后面失败自动回滚。
+
+任务取消委托平台能力，供应商不支持取消已提交任务时可能被拒绝。取消/失败资金处理沿用平台任务和账单路径，不能用一次 HTTP 超时推定未扣款或自动创建替代请求。提交确认的 HTTP 超时为 180 秒，服务租约每项续至 120 秒，部署代理也应允许这一耗时。
+
+#### 4.5 候选同步与采用
+
+| 平台任务状态 | 候选状态 |
+| --- | --- |
+| 提交前创建 / 平台进行中 | `pending / running` |
+| `SUCCESS` 且按输出契约提取到 URL 或文本 | `succeeded` |
+| `SUCCESS` 但无可用输出、`FAILED`、`TIMEOUT` | `failed` |
+| `CANCELLED` | `cancelled` |
+
+查询工程和报价时按需同步活动候选；临时查询异常由 `Promise.allSettled` 隔离，不伪造生成失败。输出优先依据模型 `output_schema`，隐藏字段不向结果暴露，并兼容常见 result/output/data/choices/media 字段。候选错误使用稳定错误码生成安全提示，不直接透传可能含凭证的供应商错误正文。
+
+采用要求候选归属当前账号、当前工程和目标节点，且已成功。输入指纹变旧时默认拒绝，只有显式 `acceptStale=true` 才选用旧设定结果并保留待复核。上传素材同样创建成功候选，不自动选用。新版生成结果主要保存供应商 URL，未见自动归档所有模型媒体的路径；所有权校验后的媒体重读能解决部分直连问题，但不能恢复已失效的供应商源文件。
+
+#### 4.6 Agent 计划
+
+先解析“第1集镜头2”等地址，支持部分中文数字及镜头范围，地址优先于名称和当前选中项。明确改台词、改时长、部分重拍指令可直接形成免费计划；其他要求保存 `planningId` 和上下文，另走 `text-quotes(mode=agent)`。
+
+计划包含 `id/request/summary/targets/commands/generateNodeIds/fingerprint/expiresAt/status`，有效期 15 分钟。模型仅能返回 `node.update/node.references/shot.update/shot.order/script.save/review.accept/delivery.update`，需通过 reducer 验证。它不获得数据库写权限，也不支持随意新增/删除对象。预览列出稳定 ID 对应目标；切换选中项不会重定位已形成的计划。
+
+应用时再次核对工程语义指纹和过期时间，通过 CAS 更新并把计划 ID 加入 `appliedPlans`，重复调用返回当前工程，防止重复执行。任意工程语义变化均可能使计划失效，范围比“只检查目标”保守；移动或隐藏画布不影响。计划中的生成 ID 只触发下一轮模型和消耗确认，不直接发起重拍。模型规划费用和后续媒体生成费用是两次独立确认。
+
+<a id="studio-tech-api"></a>
+
+### 5. REST 接口合同
+
+浏览器同源地址为 **`/api/v1/drama-studio`**；`portal/server.cjs` 移除 `/api` 后代理到后端 **`/v1/drama-studio`**。`main.ts` 没有额外全局 `/api` 前缀，直连后端时不要重复加前缀。以下路径均相对此基址。
+
+所有接口要求 `Authorization: Bearer <门户accessToken>`，Cookie 或 `X-API-Key` 不能替代。owner 取 JWT 的 `sub`，不是请求体字段。正常 JSON 包装为 `{code:0,message:"Success",data:...}`；媒体接口直接返回二进制。域校验错误为 HTTP 400、`code=STUDIO_VALIDATION`；并发更新/提交租约竞争可为 409，未登录为 401，不属于账号的对象按不存在处理。其他异常使用平台统一过滤器，客户端同时检查 HTTP 和业务码。
+
+| 方法与路径 | 请求关键字段 | 返回与用途 |
+| --- | --- | --- |
+| `GET /models?types=tts,music` | 可选逗号分隔模型类型 | 可见模型、参数定义、供应商、可用原因 |
+| `GET /capabilities` | 无 | `mp4/subtitles/reason?`，不检查真实模型效果 |
+| `GET /projects` | 无 | 最近 100 个 `{id,title,episodeCount,shotCount,updatedAt}` |
+| `POST /projects` | `title,settings` | 空 `StudioProject`，含一集 |
+| `GET /projects/:id` | 无 | `project,candidates,pendingSubmissions` |
+| `POST /drafts` | `title,settings,source` | 格式解析草稿及 `parsed/source/settings` |
+| `POST /drafts/:id/project` | 空对象 | 幂等确认草稿，返回工程 |
+| `POST /text-quotes` | `mode,configId,request,settings,parameters`；Agent 另需 `projectId,episodeId,planningId`，可含 `selected` | 文本创作/AI 拆解/Agent 规划报价 |
+| `POST /quotes/:id/confirm` | 空对象 | `quoteId,candidateIds`；重复确认不新建任务 |
+| `GET /quotes/:id` | 无 | `quoteId,status,candidates`；完成的分析另有 `draft`，规划另有 `plan` |
+| `POST /projects/:id/commands` | `revision,commands[]` | 保存后的 `StudioProject` |
+| `POST /projects/:id/quotes` | `nodeIds[],configId,parameters` | `StudioQuote`；不启动模型 |
+| `POST /projects/:id/adopt` | `revision,nodeId,candidateId,acceptStale=false` | 保存后的工程 |
+| `POST /projects/:id/upload` | multipart：`file,revision,nodeId` | 含新候选的 `StudioView` |
+| `POST /projects/:id/candidates/:candidateId/cancel` | 空对象 | 刷新后的 `StudioView` |
+| `GET /projects/:id/candidates/:candidateId/media` | 无 | 已归属成功媒体的二进制；`private,no-store` |
+| `POST /projects/:id/agent` | `episodeId,selected[],request` | 快捷 `{plan}` 或 `{needsModel:true,planningId}` |
+| `POST /projects/:id/agent/apply` | `planId` | `project,generateNodeIds` |
+| `POST /projects/:id/episodes/:episodeId/parse` | 空对象 | 当前已保存原文的格式草稿 |
+| `POST /projects/:id/episodes/:episodeId/draft` | `revision,draftId` | 应用单集草稿后的工程；仅允许无镜头集 |
+| `POST /projects/:id/exports` | `revision,episodeId,requestId,mode=final` | 导出记录，状态通常 `queued` |
+| `GET /projects/:id/exports` | 无 | 最近 20 条安全导出 View |
+
+工程、剧集、节点、候选、请求 ID 通常为 UUID；模型 `configId` 为 Mongo ObjectId 的 24 位十六进制字符串，不是模型公开名称。导出 ID 是 `${projectId}-${requestId}`，AI 规划内部记录 ID 也不一定是 UUID，调用方应按响应原样保存。
+
+#### 5.1 命令合同
+
+| 命令 | 请求内容 |
+| --- | --- |
+| `project.update` | 可选 `title/settings` |
+| `episode.add` | `title` |
+| `script.save` | `episodeId,text,scriptRevision` |
+| `node.add` | `nodeType,episodeId,name,description?` |
+| `node.update` / `node.references` | `nodeId,name?/description?` 或 `nodeId,refs[]` |
+| `canvas.move` / `canvas.hide` | `positions:{节点ID:{x,y}}` 或 `nodeId,hidden` |
+| `shot.add` / `shot.bind` | `episodeId,title,mediaNodeId?` 或 `shotId,mediaNodeId` |
+| `shot.update` | `shotId` 及可选名称、画面、台词、说话人、时长、三项制作方式 |
+| `shot.order` | `episodeId,shotIds[]`，必须是本集全部镜头 ID 的完整无重复排列 |
+| `shot.performance.accept` | `shotId`，需已选视频且先完成设定/上游复核 |
+| `review.accept` | `nodeIds[],shotIds[]` |
+| `delivery.update` | `episodeId` 及可选三项音量、`musicNodeId`；空字符串移除配乐 |
+
+#### 5.2 最小集成示例
+
+以下 JSON 使用响应中的真实 ID 替换占位值；先获取工程当前 revision，再写入。不要把示例中的 `0` 固定在后续调用中。
+
+```http
+POST /v1/drama-studio/projects
+Authorization: Bearer <portal-access-token>
+Content-Type: application/json
+
+{"title":"午夜来信","settings":{"genre":"悬疑","style":"电影写实","ratio":"9:16","episodeCount":1}}
+```
+
+```json
+{
+  "revision": 0,
+  "commands": [
+    {"type":"shot.add","episodeId":"<episode.id>","title":"来信"}
+  ]
+}
+```
+
+上例提交到 `POST /projects/:id/commands` 后，从工程获取新镜头的 `imageNodeId`。为该节点报价：
+
+```json
+{"nodeIds":["<shot.imageNodeId>"],"configId":"<24位模型配置ID>","parameters":{}}
+```
+
+确认 `POST /quotes/:quoteId/confirm` 后轮询原报价或工程，成功后调用 `/projects/:id/adopt`，携带最新 revision 和该节点真实候选 ID。生成视频前先选用全部必需参考；不要自行用 URL 替代节点归属和选用校验。
+
+<a id="studio-tech-render"></a>
+
+### 6. 成片快照、质量门槛与编码
+
+#### 6.1 两种模式
+
+`preview` 允许以已选静帧生成分镜预览。`final` 默认要求动态视频；只有显式 `visualMode=still` 的非出镜对白镜头可使用有意静帧。无论哪种模式，实际采用的画面、配音、配乐和镜头均不能存在相应待复核状态，且所选媒体必须可用。
+
+正式模式还要求：
+
+- 每个非静帧镜头已选视频；静帧不得承载 `speechMode=dialogue`。
+- 有视频的镜头已人工播放并提交当前 `performanceFingerprint` 的动作/口型复核记录；服务验证的是记录，不是自动视觉质检。
+- 驱动视频 `audioBinding` 与镜头当前已选配音版本完全相同，否则需要重新生成。
+- FFprobe 检出的动态视频时长加 0.25 秒容差不短于目标时长，不用冻结尾帧冒充足够长的正式视频。
+- 独立配音时长不能超过目标时长 0.2 秒以上；视频原声模式必须真的存在音轨。
+
+#### 6.2 快照与作业
+
+`start` 按 `projectId-requestId` 幂等创建导出，冻结集 ID、工程 revision、语义指纹、画幅、镜头顺序、目标时长、台词、已选媒体 URL 和混音。相同 ID 不得改用于其他集/模式；历史记录不会随新 revision 重算。记录排队后进入 `drama-studio-render`，消费者 `concurrency=1`（每实例），`attempts=1`，完成/失败 Redis 作业分别保留最近 100 个。
+
+状态：`queued → rendering → succeeded / failed`。处理期间逐镜进度上升至 90，保存成片后为 100。HTTP 查询返回 `id/episodeId/revision/title/status/progress/url?/srt?/error?/fingerprint?`，内部 assetId 和完整快照不直接返回。
+
+#### 6.3 实际媒体处理
+
+1. 下载素材至独立临时目录。复用旧模块的公网地址、重定向、大小和内容下载校验；仅传输类错误最多三次尝试，共享 180 秒期限，单次最多 120 秒。媒体缓存按 owner+URL 隔离，默认 256 MiB、30 分钟，进程重启失效。
+2. 逐镜检查音视频。独立配音存在时使用配音；没有配音则保留可用视频原声，否则填静音。设置 `audioSource=video` 强制要求原声，避免叠加同一份驱动配音。
+3. 缩放并留边、不拉伸：9:16 为 720×1280；16:9 为 1280×720；1:1 为 720×720。25 fps、H.264、yuv420p。
+4. 中间镜头用 MKV+PCM 48 kHz 双声道，按 `order` 顺序拼接后统一编码 AAC，减少逐镜 AAC 填充造成的累计切点/字幕偏差。单个 FFmpeg 编码调用超时 180 秒。
+5. 本集背景音乐循环覆盖成片，与已有声音混合；三项音量范围 0–200%。独立配音与视频原声按镜头择一，不是任意多轨同时混音。
+6. MP4 不超过 200 MiB，经 `WorkflowAssetService` 用 `drama-render` 用途保存，导出记录保存 URL/assetId；临时目录在 finally 清理。
+
+SRT 以目标镜头时长累计排布，有台词的镜头生成一条覆盖该镜头的字幕；无台词镜头仍推进时间轴。不是逐词对齐、语音识别或多语言字幕。页面可下载“当前编辑版 SRT”，历史导出记录中的 SRT 对应冻结版本；二者可能不同。无 FFmpeg 时仍可在浏览器下载分镜 JSON 和 SRT。
+
+<a id="studio-tech-operations"></a>
+
+### 7. 运行配置、部署与排障
+
+#### 7.1 基础依赖与进程
+
+需要 MongoDB、Redis、平台模型配置、可用供应商认证账号、网页执行钱包和素材存储。资金写入依赖平台 MongoDB 事务，生产应使用支持事务的副本集/分片部署。存储沿用 `workflowAssetStorage` 配置；本章不复制凭证示例。
+
+`AppModule` 仅在 `PROCESS_TYPE=api` 以及开发用 `monolith` 中加载 `DramaStudioModule`。因此**短剧合成消费者当前运行在 API/开发单进程内，独立 worker 进程不会自动加载它**。模型任务仍使用平台 worker/scheduler 等既有执行链。生产禁止 monolith；调整 API 实例数也会增加工作室合成消费者数，应按 CPU、内存和临时磁盘评估并发。
+
+| 配置 | 新版行为 |
+| --- | --- |
+| `DRAMA_GENERATION_ENABLED` | 字面值 `false` 阻止新报价/提交；未设默认允许；不禁止工程编辑和既有任务查询 |
+| `DRAMA_EXPORT_ENABLED` | 字面值 `false` 禁止新 MP4；不删除历史导出 |
+| `DRAMA_FFMPEG_PATH` | 显式工具路径优先；未设使用 `@ffmpeg-installer/ffmpeg` 的打包路径 |
+| `DRAMA_FFPROBE_PATH` | 显式优先，其次 `MEDIA_FFPROBE_PATH`，再打包 ffprobe 路径 |
+| `DRAMA_CREATE_ENABLED / DRAMA_TEMPLATES_ENABLED` | 旧模块仍使用；新版创建/导入服务未读取，不能作为新版总开关 |
+| `PORTAL_API_TARGET` | Portal 代理目标，默认 `http://127.0.0.1:7000`；应指向 API 进程 |
+
+`.env.example` 显式写入的 `ffmpeg/ffprobe` 将依赖 PATH；只有不设置覆盖值才使用新版打包路径。新版只生成独立 SRT，无需为字幕烧录配置中文字体。参考图适配和驱动音频处理也会调用媒体工具，所以关闭成片导出不等于所有图片/声音生成都无需 FFmpeg。
+
+#### 7.2 发布核对
+
+1. 构建并同时发布后端与 Portal，确认当前门户 bundle 的 `ShortDramaStudio` 指向 Studio 组件。
+2. 确认两个新集合及唯一/owner 索引可创建；保留旧集合，不把其文档直接填入新工程。
+3. 验证门户登录、`/models` 可用原因、`/capabilities`、所有权隔离、CAS 冲突和素材上传。
+4. 确认 API 进程能执行媒体工具、读写临时目录、连接 Redis，并能访问供应商及存储媒体；负载均衡/反向代理允许长报价和确认请求。
+5. 使用测试账号做一项真实图像、配音、驱动视频及最终合成联调，并对账；源码测试中的 fixture 不能替代这一步。
+6. 验证关闭生成/导出开关后新请求被拒绝，已有工程可读、已有结果可查询下载。回退版本前确认工程格式兼容，不做隐式回迁。
+
+#### 7.3 诊断入口
+
+| 现象 | 核查顺序 |
+| --- | --- |
+| 模型列表为空或不可用 | 账号策略 → model_type/disabled → 适配器注册 → 供应商 enabled → 活跃认证账号；区分请求失败与空目录 |
+| 生成请求超时/结果未知 | 原 quote 状态、leaseUntil、各 candidate/taskId → 平台任务幂等键；优先继续原请求 |
+| 候选长期制作中 | 平台任务与 worker/scheduler → polling 状态 → 候选是否已通过工程/报价 GET 刷新 |
+| 成功但无输出 | 模型实际 result 与 output_schema/media 类型；不要把任意字符串 URL 当目标结果 |
+| 候选已完成但下游缺素材 | 目标 `selectedCandidateId`、candidate 成功状态、参考关系与媒体类型 |
+| 画面打不开 | 浏览器直连 → 鉴权 media 重读 → 源 URL 是否过期；重读不会重新生成媒体 |
+| 409/版本不符 | 当前工程 revision、原文 scriptRevision、多窗口操作；保留用户输入后刷新核对 |
+| 导出一直排队 | 是否有加载 StudioModule 的 API 进程 → Redis 队列连接 → 进程存活及合成资源 |
+| 导出失败 | export.error 阶段 → 媒体可读性/FFprobe 时长/原声音轨 → 工具路径 → 存储/容量 |
+| 字幕切点随镜头漂移 | 是否运行当前统一 AAC 编码实现；确认目标时长与实际视频帧数 |
+
+定位时保留 projectId、episodeId、revision、quoteId、candidateId、taskId、exportId 和错误阶段；不在文档/工单中复制 Bearer、billingKey、供应商账号或带签名的媒体 URL。
+
+<a id="studio-tech-verification"></a>
+
+### 8. 验证、限制与维护记录
+
+测试入口与证明范围：
+
+| 测试/命令 | 证明内容 | 不证明 |
+| --- | --- | --- |
+| `npx jest src/drama-studio --runInBand` | reducer、解析、质量规则、模型适配、隔离 Mongo/HTTP、幂等和参考处理 | 生产钱包/供应商可用性 |
+| `studio-render-timing.spec.ts` | 打包 FFmpeg 生成测试媒体，18 次剪切后总时长/帧数/SRT 对齐 | 真实业务素材、生产对象存储 |
+| `npm --prefix portal run build -- --outDir ../output/creation-portal-dist` | 前端类型检查和 bundle 构建 | 线上页面是否发布 |
+| `npx playwright test --config playwright.studio.config.cjs` | 隔离 REST fixture 下的真实浏览器操作、费用确认、模式/配音/批量及四种宽度 | 真实登录、付费调用与全链路性能 |
+| `npm run validate:docs` | 核心文档目录和本地链接/锚点 | 产品行为正确性 |
+
+本轮验证记录（2026-11-26）：
+
+- 工作室 Jest：**11 组、62 项全部通过**；包含隔离 Mongo/HTTP 测试和实际调用打包 FFmpeg 的合成时序测试。
+- Portal 类型检查与构建：**通过**；构建产物位于 Git 忽略的 `output/creation-portal-dist`，存在 Vite 大 chunk 提示，不影响此次构建成功。
+- Playwright：**23 项全部通过**；覆盖导入交接、空白画布、Agent、剧本版本、显式消耗确认、模型不可用提示、小说拆解、驱动音频设置、批量视频和 1440/1024/768/390 px 布局。浏览器走隔离 REST fixture，未调用付费供应商。
+- 文档：本次修改的三个核心文档 `git diff --check` 通过；原始 `npm run validate:docs` 在修改前后均只报告已有 `short-drama-series.md`、`short-drama-studio-v9.md` 不在核心文档白名单。临时在内存中排除这两项既有目录违规后，原检查器完成 **109 个本地文件链接及相应章节锚点**校验并通过；本次没有修改检查脚本或删除这两份已有文件。
+- 未执行生产发布、真实供应商生成、真实钱包结算或外部存储验收；上述通过不代表线上全链路已验证。
+
+当前实现差异及后续维护关注点（不是已完成修复）：
+
+1. **费用话术与授权参数不一致。** 报价提示说“最终按实际用量结算”，但新版网关传 `maxCharge=item.cost`，账单实际受其上限约束。产品、账单文案和成本承担口径需要统一；本章按当前源码描述。
+2. **历史说明混杂。** 下文旧短剧章节、独立 `short-drama-series.md` 和 `short-drama-studio-v9.md` 的旧快照含 24 镜/180 秒、旧五步、旧音色/项目预算或“未发现 FFmpeg”等信息；新版以本章和当前源码为准，不据旧报告推定本机测试结果。
+3. **上传限制分层。** 控制器接收 60 MiB，不改变公共服务的 20 MiB/1 MiB 限制；新版普通上传也没有传入旧短剧专用 source，用途归类和前端提示需另行统一。
+4. **记录保留与分页。** 无 TTL 清理和游标分页；最近 2000 候选可能不包含很早的已选候选，最近 20 条全工程导出经按集筛选后也可能看不到某集旧版本。大项目需评估归档与查询策略。
+5. **结果持久可读性。** 生成候选通常存源 URL，鉴权重读也依赖该 URL；过期媒体没有自动修复保证。导出成功上传存储与写回记录不是跨系统原子事务，需运维核对失败边界。
+6. **运行与恢复范围。** 模型与合成都依赖对应进程持续工作；当前合成 Redis 作业尝试数为 1，没有独立导出取消/重试接口。失败后重新合成通常创建新请求；不要删除原记录伪造成功。
+7. **人工复核与模型效果。** 已确认动作/口型只是创作者提交的复核记录；画风、人物一致性、原声内容与嘴型质量仍需实际检查。没有自动质量评分或版权校验能力。
+
+维护时同步共享类型、域约束、前端按钮/提示和本章接口表；行为变化优先补充有意义的边界回归，再更新用户文档。不要把规划中的旧模块能力补写为新版已上线功能。
+
+---
+
+以下为平台通用及历史模块技术说明；涉及新版短剧工作室时以上方专题为当前依据。
 
 <a id="architecture"></a>
 
@@ -4398,3 +4830,411 @@ POST /v1/drama-workflows 可选 templateId，将公开工作流的可移植快�
 先执行隔离构建、专项集成测试及 npm run test:creation:browser；后端可用 `npx tsc -p tsconfig.build.json --outDir output/creation-api-dist --tsBuildInfoFile output/creation-api.tsbuildinfo` 构建，不覆盖正在服务的 dist。`node scripts/check-creation-local.cjs --out output/creation-local-preflight.json` 只检查本机 API/后台的 JSON readiness、未登录保护、媒体工具和 Redis。MongoDB 不是回环地址时默认跳过；确认配置目标后可加 --inspect-configured-db 只读核查事务能力、模型类型与索引，indexPlan 只列缺项，不创建索引。预检不启动 worker/scheduler，不重放旧队列，不调用付费模型，不打印连接串或凭证。
 
 发布前需要确保 creation_template_submissions、drama_workflow_links、drama_workflow_budget_tasks 的唯一索引和 creation_events 的唯一/TTL/查询索引、tasks 的预算关联索引已存在；先排查重复数据，再按索引计划执行。构建或隔离测试通过不证明本地运行进程已加载新代码。真实生成验收需明确本地账号、钱包、费用上限及运行中的 API/媒体工具；按模板创建→报价确认→少量生成→高级流程→回传选片→导出→下载开始逐项验收，并核对项目预算、钱包与事件，不能以静态 HTTP 200 或模拟结果替代。
+
+
+<a id="social-publishing"></a>
+
+## 平台发布中心配置与接口
+
+功能默认关闭。SocialModule 复用 APP_CONFIG、MongoDB、Redis、Bull 和既有存储适配器；不读取或修改私有配置示例。下面是需要合并到 Nacos/本地配置的占位结构，平台密钥及 32 字节 Base64 加密密钥由部署系统注入，不能直接使用占位文本启动：
+
+~~~json
+{
+  "social": {
+    "enabled": false,
+    "publicUrl": "https://portal.example.com",
+    "activeKeyId": "v1",
+    "encryptionKeys": { "v1": "<32字节随机密钥的标准Base64>" },
+    "mediaHosts": ["media.example.com"],
+    "maxMediaBytes": 134217728,
+    "maxAccounts": 20,
+    "maxDailyPosts": 20,
+    "lateWindowMinutes": 30,
+    "platforms": {
+      "douyin": {
+        "enabled": false,
+        "clientId": "<client_key>",
+        "clientSecret": "<client_secret>",
+        "redirectUri": "https://portal.example.com/api/v1/social/oauth/douyin/callback",
+        "scopes": ["user_info"],
+        "directPublish": false,
+        "h5Publish": false,
+        "queryEnabled": false,
+        "aiDirectPublishApproved": false
+      },
+      "kuaishou": {
+        "enabled": false,
+        "clientId": "<app_id>",
+        "clientSecret": "<app_secret>",
+        "redirectUri": "https://portal.example.com/api/v1/social/oauth/kuaishou/callback",
+        "scopes": ["user_info"],
+        "directPublish": false,
+        "queryEnabled": false,
+        "aiDirectPublishApproved": false
+      }
+    }
+  }
+}
+~~~
+
+配置生效需要按现有 Nacos 策略重启。publicUrl 必须是 HTTPS 门户根地址，OAuth 回调必须同源；代理将外部 /api/v1/social 转发到 API 进程的 /v1/social。绑定使用 Secure、HttpOnly、SameSite=Lax 的十分钟浏览器 Cookie；跨域回调不会携带它。平台后台需登记精确的回调地址。Webhook 外部地址为 /api/v1/social/webhooks/douyin，代理须保留原始 JSON 请求字节及 X-Douyin-Signature，不能重新序列化 JSON。
+
+| 能力 | 显式开关与权限 |
+| --- | --- |
+| 抖音直接单视频 | directPublish，video.create.bind；需开通相应代发应用能力 |
+| 抖音 H5 图片/视频 | h5Publish；应用配置具备 aweme.share、h5.share、open.get.ticket；回调追踪需要 share-id；普通投稿不要求转发到日常的 aweme.forward |
+| 抖音数据 | queryEnabled；queryMode=oauth 使用旧版 video.data；queryMode=business 使用独立 BusinessToken 与真实 video.data.bind 经营授权 |
+| 快手视频 | directPublish，user_video_publish；必选小于 10 MiB 的 JPEG 封面 |
+| 快手数据 | queryEnabled，user_video_info |
+| AI 直接发布 | aiDirectPublishApproved 默认 false，运营确认所接应用、素材标识与实际投稿声明路径后才可开放 |
+
+scopes 只能填写平台已批准且本产品实际使用的范围；绑定仅有 user_info 时只能管理账号。发布时还会检查账号真正授予的 scope。抖音 H5 使用应用 client_token 和 open ticket，签名票据加密存 Redis；不会把用户 token 放进链接或二维码。快手返回的上传网关必须属于 gifshow.com / kuaishou.com 的子域并支持 HTTPS；当前实现不向 HTTP 降级，获批网关的 TLS 和分片行为须在联调确认。
+
+
+### 媒体、队列与部署
+
+- API、worker、scheduler 需使用相同的 social 配置、MongoDB 和 Redis；admin-server 需要读取相同配置和数据以实施运营控制。Redis DB/前缀沿用既有 QueueModule，不单独建立第二套客户端。
+- 首次部署创建七个 social_* 集合索引；关键唯一索引为平台身份、发布单幂等键和发布单/账号目标。已有数据需先排查重复；Mongoose 声明不等于线上索引已经创建，不在此功能中自动执行生产迁移。
+- mediaHosts 精确列出可信 HTTPS 存储/CDN/输出来源域名；每次重定向均重新检查白名单、端口和公网 DNS，并固定实际连接 IP。发布副本地址也必须位于允许域名且能被平台公开抓取，不能使用马上过期的签名 URL。
+- FFprobe/FFmpeg 路径使用 SOCIAL_FFPROBE_PATH / SOCIAL_FFMPEG_PATH，可回退 DRAMA_* 路径和系统命令；AI 标识字体使用 SOCIAL_FONT_FILE，支持现有 Windows 微软雅黑和 Linux DejaVu 回退。运行进程需要临时目录空间和工具执行权限。
+- 接受 H.264 MP4（最长 15 分钟、最大 128 MiB）及 JPEG/PNG（每张最大 20 MiB，最多 9 张）。原有普通上传仍为 20 MiB；只有服务端发布副本 MP4 可使用 128 MiB。平台最终限制更严时以平台结果为准。
+- AI 发布副本添加可见 AI generated 提示及来源 comment 元数据；系统识别的工作流输出、短剧生成归档与成片不能取消 AI 声明。该通用元数据不代表通过具体平台或国家标准合规认证；H5 需由用户在平台完成适用声明，直接投稿保持默认关闭直到真实声明链路确认。
+- 存储新增用途 social-publish，对象路径由既有存储实现生成。平台发布副本不随草稿或原始素材记录删除而物理删除，避免已确认任务失效；自动物理清理、平台侧撤权和作品删除当前不提供。解绑会删除本地凭证并阻止新投稿，用户还可在平台授权管理中撤权。
+- 密钥轮换：先向所有进程增加新 keyId 并保留旧密钥，再切换 activeKeyId；刷新/重新授权会重写密文。确认旧凭证及 Redis 票据不再引用旧 keyId 后才删除旧密钥。备份与配置恢复须保留相应版本。
+- 用户确认、授权版本撤销及创建前状态屏障使用 majority 写入（最长等待 10 秒）；副本集需能完成多数派确认。未获得持久化确认不会调用平台创建接口。Mongo 确认单即持久化 outbox，scheduler 每 15 秒补偿；目标租约为 10 分钟。Redis 队列任务 attempts=1，由 Mongo 状态决定安全重试。submitting 失联不重试；preparing/uploading 可重新准备。默认迟到窗口 30 分钟，超过窗口标记 missed。
+- 每账号默认每日最多 20 次创建请求，计数按 Asia/Shanghai 自然日。查询保留累计快照，最多自动采样约 169 次；平台缺少查询 scope 或不能核实公开状态时保留 processing，并说明原因。
+
+### API 合同
+
+门户路由为 /v1/social，沿用 PortalJwtGuard、响应封装和输入 DTO。Cookie 写入操作还校验 x-csrf-token；Bearer 操作不依赖 CSRF Cookie。平台授权失效返回可理解的 409，不冒充本站登录失效的 401。
+
+| 方法与相对路径 | 行为 |
+| --- | --- |
+| GET /platforms、GET /accounts | 能力及账号，隐藏凭证和平台身份字段 |
+| POST /accounts/:platform/authorizations | 发起绑定或对指定 accountId 重新授权 |
+| GET /oauth/:platform/callback | 单次授权回调，固定返回门户 /social |
+| PATCH /accounts/:id、DELETE /accounts/:id | 修改备注、解绑并取消未提交计划 |
+| POST /accounts/:id/business-connection | 本人主动连接或检查抖音经营权限，不创建平台作品 |
+| POST /posts、GET /posts、GET /posts/:id | 创建、分页、读取发布单 |
+| PATCH /posts/:id | 带 revision 保存草稿和账号目标 |
+| POST /posts/:id/preflight | 逐账号检查素材、权限、声明及计划 |
+| POST /posts/:id/confirm | accepted=true，revision，targets，Idempotency-Key；冻结素材并确认 |
+| POST /targets/:id/cancel、POST /targets/:id/retry | 取消提交前任务、重新确认明确失败任务 |
+| POST /targets/:id/platform-link | 生成短期 H5 签名链接并保存/复用有效 share-id |
+| POST /targets/:id/resolve | 带 remoteId 查询核实，不能直接改成功状态 |
+| GET /targets/:id/details、GET /analytics | 执行日志、指标快照及分页累计指标 |
+| POST /webhooks/douyin | 验证原始字节 SHA-1 签名；核对应用、share-id 和平台用户 |
+
+后台为 /api/v1/admin/social（GET，social:read）和 /api/v1/admin/social/controls（PATCH，social:update）。暂停 key 为 global、platform:douyin、platform:kuaishou、user:用户ID 或 account:账号ID。暂停在不可逆提交前检查；已受理作品不会被删除。后台菜单和审计由 socialDescriptor 自动注册，已有角色需要分配新权限。
+
+隔离验证：npm test -- --runInBand --runTestsByPath src/social/social.integration.spec.ts src/social/social-runtime.spec.ts src/social/social-safety.spec.ts src/portal-auth/portal-social-auth.spec.ts src/portal-auth/portal-notification.spec.ts；npm run build；npm --prefix portal run build；npm --prefix dashboard run build；npm run validate:dashboard-menu；npm run validate:docs。浏览器专项为 portal/e2e/social-publishing.spec.cjs，使用 playwright.creation.config.cjs 及 output/ 下的隔离前端构建，不启动真实投稿 worker。
+
+平台依据（接入时核对官方权限与获批应用合同）：[抖音新投稿](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/video-management/douyin/create-video/video-create)、[抖音 H5](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/sdk/web-app/h5/share-to-h5/)、[抖音事件](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/webhooks/summarize)、[快手登录](https://open.kuaishou.com/platformDocs/openAbility/kwaiLogin)、[快手投稿](https://open.kuaishou.com/platformDocs/openAbility/contentManagement/createAVideo.html)、[快手查询](https://open.kuaishou.com/platformDocs/openAbility/contentManagement/searchForVideos.html)。代码完成后仍需用已获批应用完成回调、授权刷新、媒体上传、用户确认及查询口径的真实联调，再开启对应开关。
+
+### 灰度、监控和验收入口
+
+social 支持以下增量配置（ID 为占位值；不要写入用户凭证）：
+
+~~~json
+{
+  "rollout": { "mode": "allowlist", "ownerIds": ["待替换的门户用户ID"], "accountIds": [] },
+  "monitoring": { "backlogMinutes": 10, "authExpiryHours": 24, "cooldownMinutes": 15 }
+}
+~~~
+
+rollout 未配置或 mode=all 时兼容原行为；allowlist 的空范围拒绝所有新授权与投稿，未知模式也拒绝。用户或既有账号命中任一个范围即可发布，新绑定需要用户命中。调整范围后须保证四类进程使用相同配置并完成滚动更新，不能仅重启 API。已提交作品的数据查询不受灰度收缩影响。
+
+| 入口 | 用途 |
+| --- | --- |
+| GET /api/v1/admin/social/readiness | social:read；只读就绪检查、灰度范围数量、运行快照及平台验收缺口 |
+| POST /v1/social/targets/:id/resync | 门户本人已受理/公开作品重新安排查询，不创建平台作品；目标级一分钟冷却 |
+| GET /metrics | Prometheus 指标；生产通过既有网络隔离限制抓取来源 |
+
+就绪检查核对七个集合实际存在的关键唯一索引及部分索引条件，不运行 init/syncIndexes/createIndexes。消费者媒体工具使用 SOCIAL_FFMPEG_PATH / SOCIAL_FFPROBE_PATH，兼容 DRAMA_* 后备路径；检查结果由实际 Worker 执行版本命令后写入 Redis，避免用后台进程所在机器代替消费者检查。工具每五分钟复查，心跳每 30 秒更新；90 秒无存活消费者、成功调度或监控快照视为未就绪。
+
+指标为 modelhub_social_enabled、modelhub_social_targets{platform,status}、modelhub_social_issue_count{platform,check}、modelhub_social_heartbeat_timestamp_seconds{role} 和 modelhub_social_snapshot_timestamp_seconds。标签只使用固定平台、状态和异常类别，不带账号、用户、作品 ID 或凭证。四类进程可共同采集；跨实例聚合时使用 max，避免将共享库计数重复相加。
+
+monitoring/social-publishing.rules.yml 提供结果不明、失联、工具缺失、积压、授权到期及监控快照过期规则。需由部署环境将它加入 Prometheus rule_files，并配置 Alertmanager 路由；提交文件不等于线上规则已加载。全部服务不可抓取时仍需平台现有的 up/进程存活告警。监控采集自身依赖 Redis/MongoDB，因此快照过期规则应由外部监控评估。
+
+系统通知事件为 social_publish_alert 和 social_publish_recovered，在后台通知规则中选择事件、严重级别、接收人及渠道。默认提醒间隔 15 分钟、恢复提醒一次；通知渠道仍执行自身限流、冷却、队列投递及审计。规则存在只证明有匹配配置，不能证明渠道已送达。启动前两分钟暂缓消费者/调度/工具故障通知，其余异常立即进入规则匹配；后台仍显示未就绪项。
+
+真实联调顺序：
+
+1. 核对应用主体、获批应用类型、精确回调 URL、可用 scope、网关 TLS 和公开素材域名，保持灰度白名单。
+2. 使用真实账号走完整绑定和重新授权，核对 openId 归属、实际 scopes、凭证刷新和解绑后旧计划阻断。
+3. 通过门户明确确认测试素材；逐平台检查上传、受理、平台公开状态、AI 声明和数据口径；H5 需用户在正确抖音账号中手动确认。
+4. 通过运营页核对计划、执行日志和真实平台作品；核对超时 unknown 不会自动重发。故障注入只在隔离环境进行。
+5. 核对通知渠道实际送达、恢复通知、Prometheus 规则加载和快照过期检测，再逐批扩大开放范围。
+
+抖音旧版 OAuth 与新版经营查询可显式选择，均需核对实际获批应用类型和范围。快手服务端图文能力尚未启用；[服务端投稿文档](https://open.kuaishou.com/platformDocs/openAbility/contentManagement/createAVideo.html)与[移动端 SDK](https://open.kuaishou.com/platformDocs/develop/mobile-app/android)是不同接入路径，不能将客户端分享当作网站服务端图文已完成。
+
+### 抖音经营数据配置与凭证
+
+以下字段合并到 social.platforms.douyin；示例只演示数据能力，发布所需范围应依实际审批单独配置：
+
+~~~json
+{
+  "queryEnabled": true,
+  "queryMode": "business",
+  "businessTokenSecret": "<实际应用获批经营凭证签发密钥>",
+  "webhookSecret": "<实际应用事件签名密钥>",
+  "scopes": ["user_info", "video.data.bind"]
+}
+~~~
+
+queryMode 默认 oauth，保持原有已获批 video.data 行为；不对快手启用 business。businessTokenSecret 必须显式提供，不回退普通 clientSecret。[官方凭证文档](https://developer.open-douyin.com/docs/resource/zh-CN/mini-app/develop/server/basic-abilities/interface-request-credential/business-token/get-business-token)区分经营签发密钥与普通 AppSecret，并要求相应应用准入及 ma.business_token 能力；移动网站应用使用 OAuth 得到的 open_id。上线前需按实际应用控制台确认密钥来源，不能照搬其他应用类型。webhookSecret 用于事件验签；未配置时兼容原 clientSecret。
+
+用户在电脑上完成该应用的扫码经营授权，再在门户点击「连接经营数据」。代码使用 POST /oauth/business_token/ 签发，POST /oauth/refresh_biz_token/ 刷新，POST /oauth/business_scopes/ 核查真实权限；权限撤销或 token 失效只标记 businessStatus=needs_auth。已签发凭证在同一账号 AES-GCM 密文中独立保存，普通 OAuth 刷新保留它；重新授权和解绑清除它。连接签发有一分钟冷却，后台查询不会自动签发新关系。
+
+查询为 POST /api/douyin/v1/video/video_data/，query 带 open_id，JSON 带 item_ids，access-token 请求头只放经营 token。实现对照[官方服务端 SDK](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/sdk-overview)对应合同；支持平台包装响应与官方凭证示例的平铺响应。每次查询先检查 video.data.bind 仍有效，不能仅信任授权时的旧范围。
+
+[官方字段下线通知](https://developer.open-douyin.com/forum/bulletin/post/6736c38048f043667b75f70a)说明新版接口移除 is_reviewed/video_status。匹配作品 ID 可以核实当前账号归属并保存统计，但不能证明公开可见；保持 processing，展示待平台核对提示，不设置 publishedAt。需要公开状态的自动终态判定，仍待实际应用获批的其他可见性合同。
+
+### 只读验收命令
+
+将有 social:read 权限的管理员令牌放入本机 SOCIAL_READINESS_ADMIN_TOKEN 环境变量，令牌不作为命令参数：
+
+~~~powershell
+npm run social:readiness -- --base-url https://admin.example.com --output output/social-readiness.json
+npm run social:readiness -- --base-url https://admin.example.com --require-acceptance
+node --test scripts/check-social-readiness.test.cjs
+~~~
+
+命令仅 GET /api/v1/admin/social/readiness，不启动消费者、不读取队列、不投稿。地址须为 HTTPS 根地址，本机回环 HTTP 除外；拒绝 URL 凭证、查询参数、重定向及非 output/ 报告路径。报告采用字段白名单，不输出令牌或配置原文。退出码 0 表示所选检查通过、1 表示请求或报告失败、2 表示未就绪；加 --require-acceptance 后也将 pending 视为未通过。当前真实平台验收仍独立标记 pending，因此环境就绪不代表最终验收通过。
+
+### 本地试用所需审批与配置
+
+第一轮仅验证绑定：在两平台创建网站应用，准备平台分配的应用 ID、服务端密钥、已登记回调地址、user_info 权限及可授权的测试账号。测试应用的权限与账号限制以控制台为准；创建应用不等于已获全部发布权限。应用申请资料准备主体信息、应用名称/Logo/类别、网站地址、功能说明或演示、用户协议与隐私政策；主体认证、备案或域名证明等具体材料按实际应用要求提供，不统一承诺个人开发者可开通所有能力。
+
+| 试用范围 | 抖音申请项 | 快手申请项 |
+| --- | --- | --- |
+| 账号绑定 | 网站应用与 user_info | 网站应用与 user_info |
+| 直接发布单视频 | 代替用户发布内容到抖音，video.create.bind | user_video_publish |
+| 用户在平台确认图片/视频 | 发布内容至抖音 H5：h5.share、open.get.ticket、aweme.share | 当前网站版本未提供快手图文通道 |
+| 数据同步 | video.data.bind 及经营凭证签发准入；已有旧版 video.data 可单独选 OAuth 合同 | user_video_info |
+
+抖音经营凭证文档标明企业开发者及 ma.business_token，需确认该网站应用确实获准签发，且用户已完成 PC 扫码经营授权。签发密钥与普通 OAuth 密钥分别填写，不能混用。普通 H5 投稿不需要转发到日常的 aweme.forward。直接投稿的 AI 声明路径未确认前，aiDirectPublishApproved 保持 false；不要为了试用绕过系统识别的 AI 来源。
+
+本地需要准备：
+
+1. NODE_ENV=development、NACOS_ENABLE=false，配置位于 config/development.json；当前已有配置应增量合并，不能覆盖 MongoDB、Redis、登录或存储字段。
+2. 使用独立本地 MongoDB/Redis（副本集便于完整系统联调）和测试存储；真实消费者与调度使用同一环境。不要将本地 monolith 指向共享生产队列。
+3. 门户开发端口默认 7004、API 默认 7000。使用可登记的稳定 HTTPS 域名反向代理或隧道到本地门户；/api/v1/social 经门户代理到 API 的 /v1/social。本项目 Secure Cookie 与同源校验要求全过程从该 HTTPS 门户进入，不能从 localhost 发起再回到另一域名。
+4. 若域名为 https://social-test.example.com，则 publicUrl 填该根地址；抖音回调登记 https://social-test.example.com/api/v1/social/oauth/douyin/callback，快手同路径将 douyin 换为 kuaishou。抖音事件接收地址为 https://social-test.example.com/api/v1/social/webhooks/douyin；代理保留原始请求体。
+5. 绑定最小配置：social.enabled=true、activeKeyId、encryptionKeys、publicUrl；目标平台 enabled=true、clientId、clientSecret、redirectUri、scopes=[user_info]，directPublish/h5Publish/queryEnabled 保持 false。凭证加密密钥需 32 字节随机值的标准 Base64，重启后保持一致。
+6. 真实投稿再准备公网可读取的 HTTPS 素材与发布副本存储域名，列入 mediaHosts；localhost/内网媒体会被拒绝。配置 SOCIAL_FFMPEG_PATH、SOCIAL_FFPROBE_PATH，Windows 字体使用 SOCIAL_FONT_FILE。先用自有非 AI 的短 MP4 和 JPEG 封面验证直接投稿，或在 H5 中按平台要求完成 AI 声明。
+7. 首轮建议 rollout.mode=allowlist、ownerIds 仅含本人的门户用户 ID、maxDailyPosts=1；凭证只写本地受保护配置，前端不配置 AppSecret。平台后台获批、账号实际授权和系统能力开关是三道独立条件。
+
+本地仅看未配置页面不需要平台审批；无真实应用时，完整流程只能通过隔离浏览器测试桩体验，不能真实绑定或投稿。真实联调顺序为绑定→重新授权/解绑→单条人工确认发布→数据连接→数据同步，最后验证通知。网站服务无需先部署云端，但平台回调与媒体的公网可达条件仍须满足。
+
+<a id="drama-design-history"></a>
+
+## 短剧设计与验收补充记录
+
+以下内容合并自原专题草稿，以保留各轮设计和验证边界。旧版多集流程及 V9 初期的测试数量、部署状态和能力限制属于当时记录；当前接口、归档与运行条件以本文件“短剧工作室实现”章节及当前源码为准，用户操作以交互文档为准。
+
+### 2026-11-20 旧版多集与共享角色库设计
+
+2026-11-20
+
+#### 制作流程
+
+1. **写本集剧情**：选择全剧画风，输入创意或完整剧本。可选择自动拆解，或先优化剧情和台词。优化提示词要求保留因果、人物动机、关键转折和伏笔，删除无关支线与重复台词。
+2. **检查拆解草稿**：一次生成角色、场景、结构化分镜和全剧风格描述。检查后采用本集剧情与拆解，进入角色步骤。同名角色和场景映射到已有 ID，保留外貌、定妆图、多视图和音色；新角色加入全剧库。已有风格描述保留。
+3. **确认全剧素材**：生成或上传角色定妆图；需要时从选定的定妆图继续生成多视图。绑定音色模型、音色参数和显示名称。角色、场景、画风在所有集之间共享。
+4. **编辑分镜**：分别编辑画面内容、景别、视角、运镜、角色、场景名称、台词和音效，并选择说话角色。每镜头只对应一位说话人，多人对话拆镜。生成画面前会带上已选角色和场景参考图。
+5. **制作视频与配音**：视频提示词使用分镜的摄影指令和音效描述。台词配音自动使用说话角色的模型与参数；未绑定时使用制作方案默认音色。不同配音模型分批制作，后台按每镜头实际绑定值提交。视频素材与配音在成片阶段合成。
+6. **出本集成片**：检查时长、字幕和素材，输出本集 MP4。切换或新增剧集后复用全剧库，剧情、镜头、选片、配乐和成片版本按集保存。
+
+自动拆解和优化点击后直接提交，在页面显示进度、错误和候选结果；不再额外弹出费用与开始制作确认。后台沿用报价校验和同一请求的幂等提交，异常重试复用原请求。点击下一步时，如尚无角色或分镜，会直接开始自动拆解。模型结果需检查后采用；不会在输入剧情时自动提交任务。优化后的剧情可与原文在草稿和历史中比较，最终连贯性由创作者检查。
+
+#### 提示词约定
+
+角色生图由三部分组成，完整文本可在角色页查看：
+
+```text
+统一风格：{选定的风格预设}。全剧美术规范：{可编辑的统一风格描述}
+角色限制：{可编辑的角色限制模板}
+角色描述：{角色名称}，{从剧情提取并允许手工修改的角色描述}
+```
+
+默认角色限制：纯白纯色背景，标准 A-Pose，双臂自然下垂呈 A 字形，正前视，平视中心镜头，完整全身立绘，从头到脚完整呈现，双脚及鞋子完整入镜，画面居中对称构图，无文字无水印。
+
+默认多视图模板采用参考图三中可辨认的规则：以已选角色图为唯一身份参考，同一张横图、无分割线、统一比例和发型服装、统一柔和正面光、白色影棚背景；从左至右为全身正面、四分之三侧面、全身背面、正面胸部以上特写。该模板实际包含三个身体视角及一张胸像，页面称“三视图 / 多视图”。参考图末尾模糊文字未作推断。支持编辑图生图提示词。
+
+场景和镜头也使用相同的全剧美术规范。角色限制只用于定妆生图，不把白底 A-Pose 规则带入剧情镜头。
+
+多视图请求只使用图生图模型，后端从当前作品、对应角色、已成功且已选用的定妆候选中解析参考图，不接受客户端覆盖身份图。默认横幅 16:9，不修改短剧视频画幅。选用多视图单独保存，不覆盖原定妆图。当前镜头生成仍以定妆图作为身份参考，多视图用于检查与复用。
+
+#### 角色库设计建议与竞品依据
+
+- [LTX Elements](https://ltx.io/blog/getting-started-with-elements)：将角色等元素保存后跨镜头关联，角色可分配声音。这里采用全剧唯一角色 ID、共享设定和音色、镜头引用 ID 的结构。
+- [LTX character consistency](https://ltx.io/blog/how-to-create-a-consistent-character)：围绕持久角色资产和参考图维持一致性。这里将定妆图与多视图分开，避免重新生成覆盖已经认可的身份图。
+- [Filmustage script breakdown](https://help.filmustage.com/en/articles/8076643-create-a-project-breakdown-a-script)：从剧本自动拆出制作元素。这里将拆解和角色、场景、分镜同时产出，再由创作者检查采用。
+
+以上为竞品公开功能；以下是本项目的设计取舍：
+
+当前优先采用**全剧共享库**，确保同一剧集工程中的不同集复用一份角色定义，不按集复制角色。修改共享外貌、参考图或美术规范时撤销各集相关确认，保留已有生成结果并提示复核。角色仅改名不会改变身份引用；音色变化通过配音输入指纹提示旧音频需要检查。
+
+后续适合扩展为“个人素材库 → 导入全剧库 → 镜头引用”。跨剧复用建议保存有版本的快照，主动升级版本并预览受影响剧集；不要让用户在个人库修改一次就静默改变所有历史作品。换装、年龄变化等可建角色造型版本，角色音色保留在身份层。不同名字但实际同一人应提供人工合并与引用迁移入口；目前自动合并仅按相同名称执行，需在草稿中检查。
+
+#### 数据与兼容
+
+- 旧单集计划不需要迁移，默认视作第 1 集。当前活动集仍使用原有 story/shots/settings 字段，其他集仅保存集级数据，角色与场景不复制。
+- 保留现有上限：每集 24 镜头、180 秒，全剧角色与场景各最多 8 个；本轮支持同剧最多 20 集。超过角色库上限时会提示合并或精简。
+- 全剧草稿最多 2 MB；历史最多保留 20 次，并按总大小约 6 MB 裁去最旧快照，避免多集草稿与历史累计超过 Mongo 单文档限制。
+- 对全部剧集校验镜头 ID 唯一性、角色和场景引用、选片归属与状态；按原有项目 revision 防止覆盖其他窗口的修改。
+- 候选保留生成用途和所属集，多视图请求携带生成用途；成片清单携带集 ID，历史成片按集展示。
+- 音效字段会写入视频生成提示词；当前不单独生成、混合音效音轨，实际音效取决于视频模型。角色音色通过 TTS 生成台词并合成到本集成片，不代表任意视频模型都原生支持声音身份控制。
+- 风格提示词、身份参考图及模型能力共同影响一致性，生成后仍需检查；当前变更不会承诺模型输出完全一致。
+
+#### 验证
+
+单元与 Mongo 集成回归覆盖跨集切换、共享角色更新、选片归属、同名角色映射、字段保存、实际图生图参考输入及角色音色的实际任务输入。界面回归使用隔离 API，不消费真实模型积分。线上模型效果和真实多视图图片仍需在启用对应模型后验收。
+
+### V9 初期工作室实现与联调记录
+
+本次实现使用独立工程结构，不迁移旧短剧数据，不兼容旧 plan 和五步状态。平台现有登录、账户钱包、模型配置、参数校验、模型任务队列和存储继续复用。旧短剧相关源文件仍供既有其他模块引用，新工作室页面只访问新接口。
+
+#### 用户流程
+
+- `/create` 保留导入剧本、灵感创作、直接画布三个入口。首页完成首次输入与解析，不再进入一个重复的“故事第一步”。
+- 导入剧本可以免费按格式提取，或开启需要报价确认的 AI 精细拆解；两种方式都先展示制作清单，再建立工程。
+- 灵感创作调用配置的文本模型，返回可编辑原文，再进入解析。
+- 直接画布立即建立空工程，可先制作资产或镜头，剧本可后补。
+- `/short-dramas/:id` 采用角色与场景、分镜、试拍与制作、成片四个阶段。剧本位于独立内容页，“继续制作”返回之前的阶段。
+- 列表、画布和时间线读取同一工程。拖动及整理画布只修改 layout，不修改镜头 order。
+- 画布支持节点创建、移动、选择、隐藏、恢复；属性抽屉编辑参考用途、镜头内容与候选。自由图片或视频可创建镜头或绑定本集未选用素材的镜头。
+- 所有模型输出保留为候选，显式选用后才替换当前素材。上游设定或选用改变会提醒下游复核，已有选片保留。
+- 剧本编辑保留最近五个原文版本；未保存的文本在当前浏览器会话中保留。保存要求原文版本未变化。
+
+#### 代码边界
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/drama-studio/studio.types.ts` | 前后端共享线协议 |
+| `studio.domain.ts` | 允许的工程操作、引用校验、版本、依赖失效、语义指纹 |
+| `studio.parser.ts` | 格式解析、AI 拆解提示及输出校验，始终保留导入原文 |
+| `studio.agent.ts` | 精确地址解析、明确指令快捷规划、模型规划协议和计划校验 |
+| `studio.gateway.ts` | 平台模型目录、权限、参数、价格、钱包与真实任务适配 |
+| `studio.service.ts` | 持久化、CAS 保存、报价确认、候选、Agent 执行 |
+| `studio.render.ts` | 冻结导出快照、Bull 合成任务、旁白时长检查、混音和 SRT |
+| `portal/src/components/Studio/` | 创作首页、工程、自由画布、属性、Agent、制作及交付页面 |
+| `portal/src/hooks/useStudioProject.ts` | 工程单一状态、串行编辑、轮询与版本冲突处理 |
+
+MongoDB 新集合：`drama_studio_projects` 与 `drama_studio_records`。记录分为 draft、quote、candidate、agent、export；billingKey 是服务端私有字段，不通过接口返回。
+
+#### Agent 与生成协议
+
+1. 手动编辑和 Agent 都通过 `StudioCommand` reducer 校验及执行，禁止模型返回任意数据库修改。
+2. 输入如“第1集镜头2台词改为：……”会解析为稳定目标 ID；明确指令可直接预览，其余使用实际文本模型规划。
+3. 模型规划的项目上下文在定位时冻结；地址、内容变化后必须重新定位。计划提交后不会因用户切换选中对象而改变目标。
+4. 修改先预览，再应用；生成另外选择模型、校验参数、确认消耗。Agent 的“重拍”同样生成新候选，不自动选用。
+5. 画布几何不进入语义指纹。当前 Agent 采取保守策略：工程任意语义内容变化都会使未执行计划失效。
+6. 报价冻结模型配置、输入和递归参考版本；过期、价格变化或输入变化拒绝新提交。没有参考素材或模型无法接收全部参考时明确阻止提交。
+7. 任务使用稳定的报价/候选幂等键。未知提交结果保留为可恢复请求，工程页支持继续核实同一请求，不新建任务标识。
+8. 候选的状态由平台任务查询同步；临时轮询错误不会被伪装成生成失败。媒体直连失败时可通过有所有权校验的接口重新读取保存结果。
+
+#### API
+
+前缀为 `/api/v1/drama-studio`（控制器前缀 `v1/drama-studio`）。只接受门户 Bearer 凭证，所有工程和记录都按 owner 查询。
+
+- `GET /models`、`GET /capabilities`
+- `GET /projects`、`POST /projects`、`GET /projects/:id`
+- `POST /drafts`、`POST /drafts/:id/project`
+- `POST /text-quotes`（idea / analysis / agent）
+- `POST /quotes/:id/confirm`、`GET /quotes/:id`
+- `POST /projects/:id/commands`、`POST /projects/:id/quotes`
+- `POST /projects/:id/adopt`、`POST /projects/:id/upload`
+- `POST /projects/:id/candidates/:candidateId/cancel`、`GET .../media`
+- `POST /projects/:id/agent`、`POST /projects/:id/agent/apply`
+- `POST /projects/:id/episodes/:episodeId/parse`、`POST .../draft`
+- `POST /projects/:id/exports`、`GET /projects/:id/exports`
+
+#### 运行要求与当前范围
+
+- 需要可用的 MongoDB、Redis、平台模型配置、供应商凭证、账户余额及素材存储。
+- 模型通过平台 TaskService 提交；未配置模型时支持上传自有素材，不展示虚假生成结果。
+- MP4 合成需要 `ffmpeg`、`ffprobe`，可配置 `DRAMA_FFMPEG_PATH` / `DRAMA_FFPROBE_PATH`；使用既有 `DRAMA_GENERATION_ENABLED` / `DRAMA_EXPORT_ENABLED` 开关。
+- 合成消费者注册于新工作室模块，当前与 API/单进程部署一起加载；部署时需保证至少一个这样的进程持续运行，并可访问合成程序与存储。
+- 合成支持静帧/视频顺序拼接、画幅留边、独立旁白、原声音量、循环背景音乐与独立 SRT。旁白长于镜头会阻止导出，提示延长镜头或重做配音；不提供烧录字幕、复杂转场、多轨精剪或 3D 导演台。
+- 声音参考尚无统一模型参数映射，显式提示使用模型音色参数；图片参考支持已经声明的单图及多图参数，未知字段不会静默忽略。
+- 当前不是团队协作、版权管理或商业分账系统；这些能力不包含在本次创作工作室实现中。
+
+#### 验证
+
+##### 模型能力与官方角色音色
+
+- MaaS 能力来源：[模型目录](https://maas-fat.akool.io/router/all)。通过页面使用的公开 `/api/v1/models` 和 `/api/v1/models/detail` 接口同步；运行 `npm run sync:maas-capabilities` 更新 `src/common/constants/maas-model-capabilities.ts`，然后重新构建部署。本次快照包含 296 个模型。
+- 快照只保存公开的模型说明、任务类型、标签和参数范围，不导入内部备注、价格、凭证和请求示例；目录、分页、详情不完整时终止同步，保留原快照。
+- 只为 `akool-maas` 通道匹配文档，优先使用实际请求的 `params.model.default`，其次使用模型 ID，均要求完全一致。未知别名不猜测。文档不会替换本地请求契约、通道权限、价格或可用状态。
+- 生成弹窗及角色选声展示当前模型能力和“比较模型能力与文档”，区分实际开放参数与文档范围，并显示来源、同步日期。文档不是质量实测排行榜，暂不宣称自动选择最优模型；仍由用户按任务需求选择，再以实际报价确认。
+- 角色音色来源：[VoiceLab Get Voice List](https://docs.akool.com/ai-tools-suite/voiceLab#get-voice-list)。登录用户访问 `GET /v1/drama-studio/models/:configId/voices`，服务端验证配音模型及用户权限后，通过既有账号池读取 `/api/open/v4/voice/list`，固定 `type=2`（官方音色），支持页码、名称、性别、年龄、风格和场景筛选。界面提供名称、性别、年龄筛选、翻页、官方样音播放和标签展示，失败可重试。
+- 当前 TTS 适配器支持 `Akool Multilingual 3`，列表仅展示该版本已就绪的官方音色；不把其他版本或其他供应商音色 ID 映射成可用候选。角色选声不再使用写死的 MiniMax 推荐列表，其他通道继续使用自身参数。
+- 选定音色后保存角色的模型和音色参数，先生成本剧台词试音，经试听确认后供后续对白继承。播放官方样音、筛选和保存不会提交付费 TTS；配音仍走预估和确认流程。服务端保留音色所属账号，生成前重新核验状态和模型，凭证不返回浏览器。
+- 2026-11-27 使用当前环境的真实 OpenAPI 账号完成供应商适配器联调：列表第一页 19 个兼容音色、第二页 20 个；名称、性别及年龄筛选、音色详情和官方样音可访问。实际中年标签是 `Middle aged`，直接传文档值 `Middle` 会返回空列表，适配器已补充映射；青年与长者保持 `Young` / `Elderly`。
+- 本次只提交一次 12 字试音，按平台配置参考预估 0.12 积分；生成的 MP3 为 2.844 秒、18,384 字节、32 kHz 单声道。已验证任务轮询、下载及工作台现有下载器/媒体识别函数；供应商 CDN 返回 `binary/octet-stream`，工作台根据文件签名正确识别为 `audio/mpeg`。供应商实际扣费以账单为准。
+- 真实联调报告为 `output/openapi-live-probe.json`、`output/openapi-live-tts.json`，试音为 `output/openapi-live-voice.mp3`。角色绑定在内存工程中验证，不写入用户项目；本次未覆盖真实页面登录、平台钱包扣费、账单对账及最终合成。任务提交标识单独保存以便恢复查询，后续查询不重复生成。
+
+```powershell
+npx jest src/drama-studio --runInBand
+npx tsc --noEmit --declaration false --pretty false
+npm --prefix portal run build -- --outDir ../output/creation-portal-dist
+npx playwright test --config playwright.studio.config.cjs
+```
+
+- 20 项域逻辑及隔离 MongoDB/HTTP 测试：权限、并发保存、解析、AI 文本任务、报价、幂等恢复、候选选用、Agent 计划、混音设置等。
+- 9 项真实浏览器测试：导入交接、空白画布、精确改台词、原文版本、付费确认、1440/1024/768/390 四个宽度。浏览器使用隔离 REST fixture，服务集成使用模拟供应商任务，不调用付费模型。
+- 前端构建与无声明输出的后端类型检查通过。常规后端声明检查仍被已有 `src/admin/admin-social.controller.ts:19` 的 TS4053 阻挡：`social-operations.service` 的 `ReadinessCheck` / `Snapshot` 类型无法命名；本次没有改动这两个文件。
+- 当前机器未发现 FFmpeg，因此未实际合成 MP4；真实供应商调用、余额结算与外部存储仍需部署环境联调。
+- 可视截图输出到 `output/studio-1440.png` 等；重写前的相关页面备份保存在 `output/research/studio-rewrite-baseline/`，未覆盖已有暂存区。
+
+### 角色选声、画面与对白验收约束
+
+平台以角色、镜头、素材版本为边界管理制作，不对某一剧本或角色名称写特例。
+
+#### 声音选角
+
+AI 拆解输出 `voiceDescription`，描述原文已知的年龄感、性别、语言口音及气质。不确定项应注明待确认，不臆造供应商音色 ID。格式解析仅从明确描述生成保守提示。
+
+角色的“声音选角”面板提供可用 TTS 模型、角色声线分析及模型参数。MiniMax 系统音色候选依据官方音色列表提供，按明确声线关键词排序，只是试音候选，不能视作声学匹配结论。候选受模型音色枚举限制；英语等明确非普通话角色不推荐普通话候选。自定义及其他供应商音色必须在所选供应商账号有效。
+
+用户显式选择声音，保存后生成独立试音节点；生成候选、选用、试听确认后，镜头配音继承该角色模型及参数。服务端禁止跨角色混合生成和镜头覆盖角色参数。试音确认核对所有权、素材类型及生成输入指纹，不能用旧参数试音冒充新选角。角色设置改变使相关配音、视频进入待复核，正式导出校验配音的 `voiceBinding` 与当前试音版本。
+
+把播音音色降低 pitch 不能当作老年角色选角策略。没有合适的系统音色时，应继续试音、使用有效自定义音色或接入声音设计能力；本次没有新增声音克隆服务。
+
+声线分析本身不是 TTS 音频控制参数，不能把填写“沙哑”等同于已实现沙哑音质。界面明确此区别。模型目录加载失败时可以重试，并禁止在参数定义未加载时保存，避免清空已有选角参数。仅修改声线不会改变视觉身份版本或使分镜图失效。
+
+#### 角色与镜头
+
+“建立正侧背与面部参考”建立四个独立的可生成节点。保留身份主图，多视角素材只补充身份信息；透明图是可选编辑素材，最终视频首帧是已融合好的完整画面。角色视角节点可作为身份参考。
+
+提示词编译区分身份、空间、构图、首帧、道具和声音。旧资产描述中灰背景、半身正面、站姿、棚光等展示要求不再直接传入镜头；空场景参考不再要求最终画面无人。角色身份图只控制五官、发型、服装，空间图控制环境光照和透视，道具保持实际尺度。
+
+`direction` 明确景别、光线、站位动作及对白时嘴部可见性。出镜对白在当前制作能力下采用近景或中近景。需要远景边走边说时，应拆分镜头或改旁白；未来可由经过验证的远景能力放宽此限制。
+
+结构化景别覆盖旧文字和参考图构图。中近景明确胸部裁切，近景明确肩部裁切，不再同时要求展示脚部接地或地面道具；接地约束只用于全景。生成结果仍须检查是否实际遵守景别，不能只凭输入字段通过验收。
+
+视频报价前必须选用并确认首帧的身份、光影、透视、比例及接地。参考版本、首帧选用、镜头设计发生变化使确认失效。出镜对白必须绑定本镜最终配音。实际生成时长与剪辑时长分别说明，不通过拉伸音频填满模型时长。
+
+#### 能力与验收
+
+视频配置拥有音频字段不足以证明能对口型。已验证的 Wan 2.5/2.6 MaaS 图生视频协议可用于语音驱动；其他通道由管理员核实后增加 `studio:speech-drive` 配置标签。此标签只是能力声明，不代表每次结果质量通过，仍需音频字段和媒体契约校验。
+
+正式导出要求当前视频的身份、融合、动作、声音、口型逐项复核；UI 要求先完整播放当前视频再填写。复核记录绑定当前镜头与素材版本。旧的单一 `performanceReview` 不再代表质量通过。未通过的项目保留为问题，不应通过修改标记伪造合格。
+
+这些检查以输入约束和人工复核为主，没有自动实现人脸重光照、接触阴影重建或唇部音素检测。视频仍可能生成失败，UI 与服务端应阻止未经复核的素材成为正式成片。必要时可在动作视频后接入专用视频口型修复；目前没有把任意音频输入包装成此能力。
+
+分镜预览允许保留未完成的质量项，必须明确标为预览。全画面不冻结、音轨一致、任务成功不等于自然表演、场景融合或口型同步。
+
+#### 受控对白试拍
+
+“试拍与制作”可从任一对白镜头建立独立3–5秒试拍，填写含停顿的短句。只继承指定说话人的身份和场景参考，固定机位、胸部以上、头部稳定，不复制全景动作及地面道具。试拍作为独立镜头保留，不进入正片导出、字幕或正片总时长。
+
+先生成和选用试拍配音及融合首帧，人工确认后才允许视频报价。试拍视频需完整播放，分别填写起音、停顿、闭口以及身份、融合、动作、声音、嘴型验收。通过后才能报价本集其他对白视频；报价确认时再次检查前置条件。未通过者保留问题项，不默认勾选。换配音、首帧、视频或声线配置后，试拍通过记录失效，已打开的播放确认也会重置。
+
+正式口型通过只接受绑定当前最终配音的候选。没有音频来源绑定的旧视频，不能仅靠人工勾选绕过；正式导出也执行同一绑定检查。
+
+专用口型修复状态按当前账号模型权限、`studio:lip-sync`能力声明、`video_url`和`audio_url`媒体契约、供应商可用性及认证检查。接口`GET /v1/drama-studio/lip-sync-status`区分未配置和查询失败。此轮未查到启用的专用修复配置，未新增供应商或绕过计费直接调用；有配置时仍需先核验协议并通过既有工作流执行，返回候选后重新验收。
+
+2026-11-27 修正：上一版音轨偏移0及画面有变化仅证明部分技术检查，不能证明逐句嘴型同步。旧版仍是动态流程样片。本轮不报告未经唇部与音素测量的毫秒延迟，也不将提示词或人工裁切效果等同于模型自动构图能力。

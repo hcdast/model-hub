@@ -7,6 +7,7 @@
 ## 阅读导航
 
 - [模型契约](#model-contract)
+- [平台发布中心](#social-publishing)
 - [工作流引擎](#workflow)
 - [平台服务](#platform)
 - [供应商接入](#providers)
@@ -1682,3 +1683,189 @@ node scripts/smoke-seedance25-maas.cjs --task-id <供应商取消taskId> --expec
 #### 契约与回归
 
 测试契约与历史价格基线位于 [测试夹具](../src/common/fixtures)，基线只用于回归，不是生产定价。执行 `node --test scripts/seedance25-maas.test.cjs` 与 `npx jest --runInBand --runTestsByPath src/common/utils/seedance25-maas-contract.spec.ts`。
+
+
+<a id="social-publishing"></a>
+
+## 平台发布中心：需求与验收标准
+
+现有工作流和短剧模块负责生产内容，发布中心负责用户账号授权、内容确认、异步发布与传播数据。范围为内容发布和自然流量推广；付费广告、自动互动和账号代运营不属于本功能。发布与模型生成计费独立，不为一次投稿重复扣生成积分。
+
+术语：发布单保存用户确认的素材快照；发布目标代表一个账号的一次投稿；平台确认发布表示打开平台后由用户手动完成；unknown 表示提交已发生但无法证明是否创建作品；能力表示配置获批范围与账号实际授权的交集。
+
+### 需求 1：账号绑定
+
+作为创作者，我希望绑定自己在抖音、快手的账号，以便使用自己的身份发布。
+
+1. THE system SHALL 只通过官方 OAuth 获取授权，不接收平台密码或登录 Cookie。
+2. WHEN 回调到达，THE system SHALL 验证平台、浏览器绑定、state 单次消费和本站用户登录版本。
+3. THE system SHALL 加密凭证，向门户隐藏 access token、refresh token、openId 和应用密钥。
+4. WHEN 解绑或重新授权，THE system SHALL 更新授权版本，阻止旧计划继续创建作品；已解绑身份不能直接转移到另一本站用户。
+
+### 需求 2：内容与草稿
+
+作为创作者，我希望从已有素材创建发布草稿，保存每个账号的标题与计划时间。
+
+1. THE system SHALL 仅接受当前用户自己的图片或视频素材，并检查真实字节和媒体参数。
+2. THE system SHALL 保留默认标题、素材顺序、封面、各账号标题、发布方式、计划时间及时区。
+3. WHEN 确认发布，THE system SHALL 保存独立副本及 SHA-256，后续执行不依赖原始素材记录。
+4. THE system SHALL 使用 revision 阻止并发覆盖，确认后的发布单不可编辑。
+
+### 需求 3：平台能力与内容声明
+
+作为创作者，我希望预先知道哪些发布方式可用，以便避免提交无效任务。
+
+1. THE system SHALL 同时检查应用配置、获批 scope、账号授权及启停控制。
+2. THE system SHALL 支持已获批的抖音/快手单视频直接发布，以及已获批的抖音图片/视频 H5 确认发布。
+3. THE system SHALL 校验封面、标题、格式、大小、时长及时间范围，并返回账号级检查结果。
+4. THE system SHALL 对已知生成来源强制保留 AI 声明；缺少已确认的直接投稿声明能力时拒绝 AI 直接投稿。
+
+### 需求 4：执行与恢复
+
+作为创作者，我希望多账号独立执行，服务重启后任务仍能恢复。
+
+1. THE system SHALL 用 MongoDB 保存确认结果和目标快照，用 Bull 分发并用租约原子领取。
+2. WHEN Redis 投递丢失，THE system SHALL 从确认文档补偿目标和到期任务。
+3. WHEN 某个账号失败，THE system SHALL 保留其他账号的执行结果。
+4. WHEN 创建超时或提交进程中断，THE system SHALL 保持 unknown，禁止自动重发。
+
+### 需求 5：计划与人工处理
+
+作为创作者，我希望能取消未提交任务，并明确处理失败和待确认结果。
+
+1. THE system SHALL 支持未来 30 天直接投稿计划，并保存绝对时间与显示时区。
+2. WHEN 超过允许补偿窗口，THE system SHALL 标记 missed，等待用户重新确认。
+3. THE system SHALL 允许取消提交前任务；取消不能代表删除平台作品。
+4. THE system SHALL 仅对明确未创建平台作品且没有活跃租约的失败任务开放重试；核实 unknown 必须查询绑定账号下的作品。
+
+### 需求 6：效果、通知与运营
+
+作为创作者和运营人员，我希望看到可信的发布结果，并能暂停异常发布。
+
+1. THE system SHALL 区分平台受理、用户打开平台和作品公开；数据缺失显示为空而不是零。
+2. THE system SHALL 保存累计指标快照及采集时间，保持用户隔离。
+3. THE system SHALL 在门户通知中提供已发布及需处理结果，已读状态持久化。
+4. THE system SHALL 通过 social:read / social:update 控制后台查看、暂停权限，并记录操作审计。
+
+
+### 设计与兼容边界
+
+| 决策 | 实现 | 理由 |
+| --- | --- | --- |
+| 授权与登录分离 | SocialAccount 归属于 PortalUser | 平台绑定不改变本站登录身份 |
+| 凭证加密 | AES-256-GCM，账号 ID 作为 AAD，密文携带 keyId | 防止跨账号重放并支持密钥轮换 |
+| 单据与目标分离 | 一个不可变发布单对应多个独立目标 | 保留部分成功，不整体重发 |
+| 持久化 outbox | 确认文档包含完整目标快照，projected 标记投影完成 | Mongo 与 Redis 之间无需分布式事务 |
+| 创建安全边界 | submitting 后的网络不确定结果进入 unknown | 平台没有可证明的通用创建幂等键 |
+| 来源固定 | 独立存储对象、实际字节摘要、服务端媒体检查 | 避免确认后替换文件或供应商链接失效 |
+| 能力按平台分别开放 | scope 与配置双重校验 | 不假设绑定等于获得发布和数据权限 |
+| 查询事实分级 | processing 与 published 分开，累计指标保留 null | 不把受理、扫码或缺失数据伪装为成功 |
+
+~~~mermaid
+graph LR
+  Portal[门户确认发布] --> API[SocialController]
+  API --> Post[Mongo 发布单及目标快照]
+  Scheduler[调度器每 15 秒补偿] --> Post
+  Scheduler --> Queue[Bull social-publish]
+  Queue --> Worker[Worker 原子领取租约]
+  Worker --> Media[副本摘要及媒体校验]
+  Media --> Adapter[平台适配器]
+  Adapter --> Platform[抖音或快手]
+  Platform --> Query[查询或签名事件]
+  Query --> Result[目标状态及指标快照]
+  Result --> Notice[门户持久化通知]
+~~~
+
+核心接口位于 src/social/，返回值均通过门户响应拦截器封装；以下为语义签名：
+
+~~~typescript
+SocialAccountsService.begin(ownerId: string, platform: SocialPlatform, accountId?: string): Promise<{ url: string; state: string; binding: string }>;
+SocialAccountsService.available(ownerId: string, id: string, version?: number): Promise<SocialAccount>;
+SocialAccountsService.accessToken(account: SocialAccount): Promise<string>;
+SocialMediaService.inspect(ownerId: string, id: string): Promise<MediaSnapshot>;
+SocialMediaService.freeze(ownerId: string, media: MediaSnapshot, aiGenerated: boolean): Promise<MediaSnapshot>;
+SocialMediaService.verified(media: MediaSnapshot): Promise<Buffer>;
+SocialPublishingService.confirm(ownerId: string, id: string, revision: number, targets: TargetInput[], key: string): Promise<unknown>;
+SocialPublishingService.dispatch(): Promise<void>;
+SocialPublishingService.execute(id: string): Promise<void>;
+SocialAdapterService.publish(account: SocialAccount, token: string, uploadId: string, title: string, cover?: Buffer): Promise<RemotePost>;
+SocialAdapterService.query(account: SocialAccount, token: string, remoteId: string): Promise<RemoteObservation>;
+~~~
+
+七个集合定义集中在 [social.schema.ts](../src/database/schemas/social.schema.ts)，均带 timestamps。下列字段表与源码对应，媒体和内容字段使用 [social.types.ts](../src/social/social.types.ts) 的类型，平台身份不对门户暴露。
+
+~~~typescript
+SocialAccount = { id, ownerId, platform, appId, openId, nickname, avatar?, remark, scopes: string[], status, paused: boolean, authVersion: number, expiresAt?: Date, refreshExpiresAt?: Date, checkedAt?: Date, businessStatus, businessScopes: string[], businessExpiresAt?: Date, businessCheckedAt?: Date };
+SocialCredential = { accountId, encrypted, version: number }; // encrypted 默认不查询
+SocialPost = { id, ownerId, revision: number, status, content: PostContent, media: MediaSnapshot[], cover?: MediaSnapshot, targets: TargetSnapshot[], draftTargets: TargetInput[], confirmationKey?, confirmedAt?: Date, projected: boolean };
+SocialPublishTarget = { id, postId, ownerId, accountId, platform, authVersion: number, mode, title, scheduledAt: Date, timezone, status, attempt: number, cancelled: boolean, leaseId?, leaseUntil?: Date, nextRunAt?: Date, remoteId?, shareId?, shareExpiresAt?: Date, remoteUrl?, errorCode?, errorMessage?, publishedAt?: Date, checkedAt?: Date, notificationRead: boolean, notificationAt?: Date, pollCount: number };
+SocialPublishAttempt = { targetId, ownerId, stage, result, code?, durationMs?: number };
+SocialMetricSnapshot = { targetId, ownerId, platform, sampledAt: Date, metrics: Record<string, number | null>, basis };
+SocialControl = { key, paused: boolean };
+// 未显式标注的基础 ID、枚举和文本字段均为 string；timestamps 增加 createdAt/updatedAt: Date。
+// 唯一索引：accounts.id、accounts(platform,appId,openId)、credentials.accountId、posts.id、
+// posts(ownerId,confirmationKey) [仅字符串键]、targets.id、targets(postId,accountId)、
+// targets(accountId,remoteId) [仅字符串作品 ID]、controls.key。
+// 查询索引：accounts.ownerId、accounts(ownerId,status)、posts(ownerId,createdAt降序)、
+// targets(status,nextRunAt,leaseUntil)、targets(ownerId,createdAt降序)、targets(accountId,remoteId)、
+// attempts(targetId,createdAt降序)、metrics(ownerId,targetId,sampledAt降序)。
+~~~
+
+API/monolith 加载门户控制器；worker/monolith 加载 Bull 消费者；scheduler/monolith 加载补偿和凭证刷新；admin-server 加载管理控制器。公共服务在各进程可用，只有指定角色执行消费和调度。新增模块通过 app.module.ts 与 admin.module.ts 集成；不会更改模型执行 API 和钱包合同。
+
+
+### 正确性属性与异常处理
+
+1. *For any* 重复的相同发布确认，发布单与账号最多生成一个发布目标，冻结素材不被重新创建。
+2. *For any* 两个并发 worker，仅持有当前 Mongo 租约的执行者可以进入 submitting。
+3. *For any* unknown 目标，自动补偿和普通重试都不能再次调用平台创建接口。
+4. *For any* 解绑或重新授权，旧授权版本的未提交计划不能继续创建；已经受理的作品仍可通过新授权查询。
+5. *For any* 另一个用户的发布单、素材、执行记录或指标，读写必须拒绝或返回空列表。
+6. *For any* 凭证密文，被篡改或用于不同账号 AAD 时不能解密；更换 activeKeyId 后旧 keyId 仍可读取。
+
+| 场景 | 处理 | 用户影响 |
+| --- | --- | --- |
+| 上传前或上传失败 | 指数退避，已开始准备的执行最多自动尝试 5 次 | 明确失败后可重新确认 |
+| 账号或平台暂停 | 创建前再次检查，保留待执行记录 | 恢复后按补偿窗口处理 |
+| 凭证失效/授权版本变化 | needs_auth | 重新授权并确认旧计划 |
+| 创建请求超时、返回作品 ID 缺失或结果写入失败 | unknown | 人工核实作品，禁止直接重发 |
+| 提交进程失联 | 租约过期后 unknown | 不因队列重启重复创建 |
+| 确认成功、目标投影或 Redis 投递失败 | 扫描确认单并幂等恢复 | 已确认内容不会丢失 |
+| 日志写入失败 | 保留已保存的受理结果，输出不含凭证的告警 | 不回退为可重发状态 |
+| 没有作品查询权限 | processing，说明状态尚未核实 | 不显示伪造的公开状态或零指标 |
+| H5 回调账号不匹配或签名错误 | 忽略或拒绝，状态不变 | 需要切换到正确平台账号 |
+| 到期时间超过补偿窗口 | missed | 明确重新确认后才执行 |
+
+### 实现任务与验证
+
+- [x] Task 1：在 src/database/schemas/social.schema.ts 和 src/social/social.types.ts 增加集合、索引、状态和接口。Requirements: 1–6。
+- [x] Task 2：在 SocialAccountsService 的 begin/callback/accessToken/unbind 中完成授权会话、密文、归属占位和授权版本检查。Requirements: 1、3；Validates: Design Properties 4–6。
+- [x] Task 3：在 SocialMediaService 的 inspect/freeze/verified 中检查媒体、制作副本、保留 AI 来源；在 SocialPublishingService.confirm 中完成修订和幂等确认。Requirements: 2、3；Validates: Design Properties 1、5。
+- [x] Task 4：在 SocialAdapterService、SocialProcessor、SocialScheduler 和 dispatch/execute 中完成两平台适配、持久化补偿、状态机及异常处理。Requirements: 3–5；Validates: Design Properties 2–4。
+- [x] Task 5：在门户 Social/SocialEditor、素材库、短剧成片、通知模块，以及后台 SocialPublishing/权限描述器中接入操作。Requirements: 2、5、6。
+- [x] Task 6：src/social/*.spec.ts 使用真实隔离 MongoDB、Redis mock、HTTP 和平台桩验证故障边界；门户浏览器场景使用隔离 API 桩。Requirements: 1–6；Validates: Design Properties 1–6。
+
+测试命令、配置和实际外部依赖见 [技术文档](technical.md#social-publishing)，页面状态见 [交互文档](interaction.md#social-publishing)。代码与隔离测试不代表平台已审批或真实作品已发布。当前不包括快手图文直接发布、评论互动、粉丝画像、自动生成推广文案和付费广告；这些需要独立接口和产品范围，不通过 Cookie 自动化补齐。抖音新版经营数据已提供独立 BusinessToken 合同适配，仍须用实际获批应用验收。
+
+### 灰度与运行验收补充
+
+- [x] Task 7：SocialOperationsService 在各进程共享监控采集，发布 Prometheus 指标，并通过既有通知规则发送异常和恢复事件。Requirements: 5、6。
+- [x] Task 8：增加后台只读就绪检查、灰度白名单及门户手动恢复数据同步。Requirements: 1、3、5、6。
+- [x] Task 10：抖音经营数据凭证主动连接、加密保存、独立刷新与权限检查；按新版合同查询指标和核实作品归属；提供只读验收 CLI。Requirements: 1、4–6；Validates: Design Properties 3–6。
+- [ ] Task 9：获批应用完成真实授权、刷新、两平台投稿、H5 确认、数据权限、通知送达和灰度发布验收。代码测试不能替代此项。
+
+灰度配置由受控配置中心维护，默认兼容全量模式。allowlist 模式可按用户或已有账号开放；新绑定需用户命中，已有账号重新授权可按账号命中。回调交换授权码前、确认计划、定时执行和平台创建前均重新校验；范围收缩不能被已入队任务绕过。已提交作品查询、核实和重新同步不受灰度收缩影响；全局或账号暂停仍按既有控制执行。
+
+监控从 MongoDB 实际状态聚合结果不明、超时未执行、需授权和长期授权即将到期计数；Worker 每 30 秒报告存活及媒体工具检查结果，Scheduler 仅在一轮调度成功后报告心跳。各进程竞争监控锁，避免 Scheduler 停机后无人观察。异常去重与提醒时间保存在 Redis，多实例共享，默认 15 分钟提醒一次，恢复时发送一次事件。此链路继承既有通知规则、限流和投递审计，不承诺外部渠道精确一次送达。
+
+就绪检查只读核对配置、唯一索引、Redis、消费者、调度、媒体工具和通知规则，不读取或返回凭证明文，不自动建索引、发布作品或修改平台设置。平台侧审批及验收始终单独标为 pending；当前库中的绑定和查询公开记录只是联调线索。
+
+手动同步仅能重置本人 processing/published 且已有 remoteId 的查询计划；检查当前授权和查询权限、排除活动租约、限制每目标一分钟一次。unknown 不进入重新同步或自动投稿路径，需先通过作品归属查询核实。
+
+### 经营数据兼容边界
+
+抖音 queryMode=business 时，普通 OAuth 凭证仅承担账号识别及原发布合同；经营查询使用独立签发的 BusinessToken。连接由账号本人主动确认，不在后台未经操作建立新的经营关系。每次查询先检查真实经营 scope，缺少 video.data.bind 时仅关闭经营数据能力，不把普通发布授权一并撤销，也不退回旧 OAuth 接口。重新授权和解绑清除旧经营凭证。
+
+刷新结果先持久化加密凭证，再查询经营权限，避免后续网络失败丢失轮换后的 refresh token。两种凭证共用账号凭证锁及授权版本屏障；刷新不延长已保存的绝对有效期。接口不返回令牌、签发密钥或平台身份。
+
+新版经营视频数据合同不再包含可证明公开的审核/可见性字段。因此匹配到该账号的作品只核实归属、保存指标并保持 processing；unknown 经核实后可以进入只查询路径，仍不得重新创建作品或伪造 published。快手服务端图文仍需获批的服务端接口合同，移动端 SDK 分享能力不能直接用于本项目的网站后端。
