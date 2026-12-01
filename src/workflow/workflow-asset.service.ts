@@ -131,6 +131,13 @@ export class WorkflowAssetService {
     return this.view(asset);
   }
 
+  async modelInputUrl(ownerId: string, url: string): Promise<string> {
+    if (!this.s3Storage.enabled) return url;
+    const asset = await this.assets.findOne({ ownerId, url, source: { $ne: 'output-reference' } }).lean().exec();
+    if (!asset || !WORKFLOW_ASSET_TYPES[asset.mimeType]) return url;
+    return this.s3Storage.modelInputUrl({ assetId: asset.id, ownerKey: createHash('sha256').update(ownerId).digest('hex'), fileExt: WORKFLOW_ASSET_TYPES[asset.mimeType].ext, contentType: asset.mimeType, purpose: asset.source as AssetStoragePurpose }, url);
+  }
+
   async fromOutput(ownerId: string, input: { workflowId: string; runId: string; nodeId: string; name?: string }) {
     const run = await this.runs.findOne({ runId: input.runId, workflowId: input.workflowId, triggerId: ownerId }).lean().exec();
     if (!run) throw new NotFoundException('运行记录不存在');

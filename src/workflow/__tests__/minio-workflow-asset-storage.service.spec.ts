@@ -5,6 +5,7 @@ import { AddressInfo, Socket } from 'net';
 import { AppConfig, WorkflowAssetMinioConfig } from '../../config/interfaces/config.interface';
 import { S3WorkflowAssetStorageService } from '../s3-workflow-asset-storage.service';
 import { WORKFLOW_ASSET_MAX_BYTES } from '../../common/storage/asset-storage-limits';
+import { buildAssetStorageKey } from '../../common/storage/asset-storage-path';
 
 const accessName = 'WORKFLOW_ASSET_MINIO_ACCESS_KEY_ID';
 const secretName = 'WORKFLOW_ASSET_MINIO_SECRET_ACCESS_KEY';
@@ -23,6 +24,15 @@ const create = (minio: unknown = valid) => new S3WorkflowAssetStorageService({ w
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 describe('S3WorkflowAssetStorageService configuration', () => {
+  it('signs only matching stored objects for HTTPS model reads without changing the public URL', async () => {
+    const service = create({ ...valid, endPoint: 's3.example.com', port: 443, useSSL: true });
+    const c = context(), publicUrl = `https://cdn.example.com/modelhub/${buildAssetStorageKey(undefined, c)}`;
+    const signed = new URL(await service.modelInputUrl(c, publicUrl));
+    expect(signed.protocol).toBe('https:'); expect(signed.hostname).toBe('s3.example.com');
+    expect(signed.searchParams.get('X-Amz-Expires')).toBe('7200');
+    expect(await service.modelInputUrl(c, 'https://other.example/file')).toBe('https://other.example/file');
+    expect(await create().modelInputUrl(c, publicUrl)).toBe(publicUrl);
+  });
   const saved = credentialNames.map(name => process.env[name]);
   afterEach(() => {
     credentialNames.forEach((name, index) => {

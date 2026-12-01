@@ -19,6 +19,17 @@ describe('Actual usage settlement and legacy server-authorized charge ceilings',
     expect(wallet.debit).toHaveBeenCalledWith('test', 10, 't');
     expect(billing.settle).toHaveBeenCalledWith('t', 8, 10);
   });
+  it('accepts decimal multiplication noise while reserving at most the quoted ceiling', async () => {
+    pricing.estimate.mockResolvedValue({ estimatedCost: .0001 * 24, usageType: UsageType.TOKEN });
+    await adapter.initBilling({ taskId: 'tts', apiKey: 'test', model: 'm', provider: 'test', featureType: 'tts', input: {}, maxCharge: .0024, reserveEstimate: true });
+    expect(wallet.freeze).toHaveBeenCalledWith('test', .0024, 'tts');
+    expect(billing.createRecord).toHaveBeenCalledWith(expect.objectContaining({ estimate: expect.objectContaining({ estimatedCost: .0024 }), maxCharge: .0024 }));
+  });
+  it.each([[.002400000001, .0024], [.000000000000000001, 0]])('rejects an actual price increase from %s against ceiling %s', async (cost, ceiling) => {
+    pricing.estimate.mockResolvedValue({ estimatedCost: cost, usageType: UsageType.TOKEN });
+    await expect(adapter.initBilling({ taskId: 'drift', apiKey: 'test', model: 'm', provider: 'test', featureType: 'tts', input: {}, maxCharge: ceiling })).rejects.toThrow('authorized');
+    expect(billing.createRecord).not.toHaveBeenCalled(); expect(wallet.freeze).not.toHaveBeenCalled();
+  });
   it('accepts a genuinely free estimate with a zero charge ceiling', async () => {
     pricing.estimate.mockResolvedValue({ estimatedCost: 0, usageType: UsageType.COUNT });
     await adapter.initBilling({ taskId: 'free', apiKey: 'test', model: 'm', provider: 'test', featureType: 'textToImage', input: {}, maxCharge: 0 });

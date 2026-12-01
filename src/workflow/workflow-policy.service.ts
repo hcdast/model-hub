@@ -75,6 +75,12 @@ export class WorkflowPolicyService {
     return true;
   }
 
+  async filterAllowedModels(ownerId: string, modelIds: string[]): Promise<string[]> {
+    const user = await this.findPortalUser(ownerId);
+    const allowed = user ? getRolePermissions(user.role).models.allowedModels : [];
+    return allowed.length ? modelIds.filter(id => allowed.some(pattern => this.matchModel(pattern, id))) : modelIds;
+  }
+
   async assertNodesAllowed(ownerId: string, nodes: WorkflowNode[]): Promise<void> {
     const user = await this.findPortalUser(ownerId);
     if (!user) return;

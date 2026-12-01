@@ -159,7 +159,7 @@ export class NodeExecutor {
         },
       },
       `workflow:${runId}:${nodeId}:${job.attempt ?? 0}`,
-      ...(authorization ? [{ maxCharge: authorization.maxCharge }] : []),
+      ...(authorization ? [{ reserveEstimate: true }] : []),
       );
       return { taskId: result.taskId };
     };

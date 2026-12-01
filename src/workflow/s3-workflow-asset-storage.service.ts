@@ -127,6 +127,22 @@ export class S3WorkflowAssetStorageService {
     this.logger.error({ category: 'metadata_failure', assetId: context.assetId, objectKey });
   }
 
+  async modelInputUrl(context: AssetStorageContext, publicUrl: string): Promise<string> {
+    if (!this.client || !this.config?.useSSL) return publicUrl;
+    const key = buildAssetStorageKey(this.config.pathPrefix, context);
+    const expected = `${this.config.publicBaseUrl}/${key.split('/').map(encodeURIComponent).join('/')}`;
+    if (expected !== publicUrl) return publicUrl;
+    const controller = new AbortController(), timeout = this.config.uploadTimeoutMs!;
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try {
+      // A short-lived, read-only origin URL avoids relying on a vendor's CDN route.
+      const url = await this.uploads.run({ controller, deadline: Date.now() + timeout }, () => this.client!.presignedGetObject(this.config!.bucket, key, 7200));
+      if (controller.signal.aborted || new URL(url).protocol !== 'https:') throw new Error('Origin URL unavailable');
+      return url;
+    } catch { throw new ServiceUnavailableException('无法生成模型素材源站读取链接，请检查存储配置'); }
+    finally { clearTimeout(timer); controller.abort(); }
+  }
+
   async upload(buffer: Buffer, context: AssetStorageContext): Promise<string> {
     if (!this.client || !this.config || !Buffer.isBuffer(buffer) || !buffer.length || buffer.length > assetStorageMaxBytes(context)) {
       throw new ServiceUnavailableException('Workflow asset storage unavailable');

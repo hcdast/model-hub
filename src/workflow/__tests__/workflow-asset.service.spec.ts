@@ -1,7 +1,7 @@
 import { ArgumentsHost, BadRequestException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { WorkflowAssetService, validateAssetFile, WORKFLOW_ASSET_MAX_BYTES, WORKFLOW_ASSET_TEXT_MAX_BYTES } from '../workflow-asset.service';
 import { createLinkConversionStorageAdapter } from '../../link-conversion/adapters/akool-storagesvc.adapter';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { S3WorkflowAssetStorageService } from '../s3-workflow-asset-storage.service';
 import { GlobalExceptionFilter } from '../../common/filters/global-exception.filter';
 import { DRAMA_RENDER_MAX_BYTES } from '../../common/storage/asset-storage-limits';
@@ -17,6 +17,16 @@ describe('WorkflowAssetService', () => {
   let service: WorkflowAssetService;
   let stored: any[];
   let upload: jest.Mock;
+  it('only signs model input URLs belonging to the authenticated owner', async () => {
+    minioStorage.enabled = true;
+    const sign = jest.fn(async () => 'https://origin.example.com/short-lived-read');
+    (minioStorage as any).modelInputUrl = sign;
+    assets.findOne = jest.fn(filter => ({ lean: () => ({ exec: async () => filter.ownerId === ownerId ? { id: randomUUID(), mimeType: 'audio/wav', source: 'upload' } : null }) }));
+    expect(await service.modelInputUrl(ownerId, 'http://cdn.example.com/input.wav')).toBe('https://origin.example.com/short-lived-read');
+    expect(await service.modelInputUrl('another-owner', 'http://cdn.example.com/input.wav')).toBe('http://cdn.example.com/input.wav');
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(assets.findOne).toHaveBeenCalledWith(expect.objectContaining({ ownerId }));
+  });
   beforeEach(() => {
     jest.clearAllMocks();
     stored = [];

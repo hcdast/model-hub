@@ -99,6 +99,8 @@ import { CreationEventController } from '../creation/creation-event.controller';
     WorkflowTemplateService,
   ],
   exports: [
+    WorkflowAssetService,
+    WorkflowPolicyService,
     CreationEventService,
     TemplateInsightsService,
     CreationTemplateService,

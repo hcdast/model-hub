@@ -15,7 +15,7 @@ import { validateParams } from '../common/utils/param-validator';
 import { estimateModelPrice } from '../common/utils/model-pricing';
 import type { NodeExecutionJob } from '../workflow/node.executor';
 
-export interface WorkflowTaskAuthorization { maxCharge: number; budgetId: string; input: Record<string, unknown>; configId: string; configRevision: number; featureType: string }
+export interface WorkflowTaskAuthorization { budgetId: string; input: Record<string, unknown>; configId: string; configRevision: number; featureType: string }
 @Injectable()
 export class WorkflowBudgetService {
   constructor(
@@ -46,7 +46,6 @@ export class WorkflowBudgetService {
     await this.assertRunnable(run.workflowId, run.triggerId);
     const state = run.nodeStates.find(n => n.nodeId === job.nodeId);
     if (run.status !== 'running' || state?.status !== 'running' || (state.attempt || 0) !== (job.attempt || 0) || run.executionApiKey !== job.apiKey) throw new ConflictException('节点已变化，拒绝提交新的模型任务');
-    await this.reconcile(run.triggerId, link.projectId);
     const parameters = { ...job.nodeData.parameters, ...job.input };
     const selection = job.nodeData.modelSelection;
     const cfg = selection?.configId
@@ -67,19 +66,18 @@ export class WorkflowBudgetService {
     const reservation = (await this.reservations.findOne({ id }).lean())!;
     if (reservation.inputHash !== inputHash) throw new ConflictException('同次节点提交的参数或价格已变化，请重新运行');
     if (reservation.taskId) return { taskId: reservation.taskId };
-    const reserved = await this.projects.updateOne({ id: link.projectId, ownerId: run.triggerId, archived: { $ne: true }, 'budgetHolds.quoteId': { $ne: id },
-      $expr: { $lte: [{ $add: [{ $sum: { $ifNull: ['$budgetHolds.amount', []] } }, amount] }, { $ifNull: ['$budgetLimit', 0] }] } },
+    const reserved = await this.projects.updateOne({ id: link.projectId, ownerId: run.triggerId, archived: { $ne: true }, 'budgetHolds.quoteId': { $ne: id } },
       { $push: { budgetHolds: { quoteId: id, amount, settled: false } } });
-    if (!reserved.modifiedCount && !(await this.projects.exists({ id: link.projectId, ownerId: run.triggerId, 'budgetHolds.quoteId': id }))) throw new BadRequestException('短剧项目剩余预算不足，请调整项目预算或减少高级流程范围');
+    if (!reserved.modifiedCount && !(await this.projects.exists({ id: link.projectId, ownerId: run.triggerId, 'budgetHolds.quoteId': id }))) throw new ConflictException('原短剧项目状态已变化，请刷新后重试');
     const claimed = await this.reservations.updateOne({ id, state: 'ready' }, { $set: { state: 'submitting' } });
     if (!claimed.modifiedCount) {
       const recovered = await this.reconcileOne(reservation);
       if (recovered) return { taskId: recovered };
-      throw new ConflictException('模型提交正在处理或结果待核对，已保留预算以避免重复扣费');
+      throw new ConflictException('模型提交正在处理或结果待核对，请稍后查看，避免重复制作');
     }
     try {
       await this.assertRunnable(run.workflowId, run.triggerId);
-      const task = await create({ maxCharge: amount, budgetId: id, input: validation.sanitized, configId, configRevision: cfg.revision || 0, featureType: cfg.model_type });
+      const task = await create({ budgetId: id, input: validation.sanitized, configId, configRevision: cfg.revision || 0, featureType: cfg.model_type });
       await this.reservations.updateOne({ id }, { $set: { taskId: task.taskId, state: 'bound' } });
       return task;
     } catch (error) {
@@ -102,7 +100,7 @@ export class WorkflowBudgetService {
     await this.reservations.updateOne({ id: reservation.id, taskId: { $exists: false } }, { $set: { taskId: task.taskId, state: 'bound' } });
     const bill = await this.bills.findOne({ taskId: task.taskId, apiKey: run.executionApiKey }).select('status actualCost').lean();
     if (bill?.status === 'refunded') await this.finish(reservation, 0);
-    else if (bill?.status === 'settled' && Number.isFinite(bill.actualCost) && bill.actualCost >= 0 && bill.actualCost <= reservation.amount) await this.finish(reservation, Math.round(bill.actualCost * 1e6) / 1e6);
+    else if (bill?.status === 'settled' && Number.isFinite(bill.actualCost) && bill.actualCost >= 0) await this.finish(reservation, Math.round(bill.actualCost * 1e6) / 1e6);
     else if (!bill && ['SUCCESS', 'FAILED', 'CANCELLED', 'TIMEOUT'].includes(task.status) && await this.billing.resolvePolicy(run.executionApiKey) === 'exempt') await this.finish(reservation, 0);
     return task.taskId;
   }

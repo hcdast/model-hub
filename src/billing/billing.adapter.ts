@@ -141,8 +141,13 @@ export class BillingAdapter {
       context.modelConfig,
     );
 
-    if (context.maxCharge !== undefined && (!Number.isFinite(context.maxCharge) || context.maxCharge < 0 || estimate.estimatedCost > context.maxCharge)) {
-      throw new Error('Task estimate exceeds authorized charge');
+    if (context.maxCharge !== undefined) {
+      const tolerance = Number.EPSILON * 16 * Math.max(Math.abs(estimate.estimatedCost), Math.abs(context.maxCharge));
+      if (!Number.isFinite(context.maxCharge) || context.maxCharge < 0 || estimate.estimatedCost - context.maxCharge > tolerance) {
+        throw new Error('Task estimate exceeds authorized charge');
+      }
+      // A decimal quote may differ by a few floating-point bits. Never reserve above its ceiling.
+      estimate.estimatedCost = Math.min(estimate.estimatedCost, context.maxCharge);
     }
 
     // 创建计费记录
