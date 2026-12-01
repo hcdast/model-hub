@@ -1,16 +1,33 @@
 /* A stable editing surface; secondary detail lives in drawers. */
-.drama-studio.sd-studio-layout .sd-workspace { max-width:1760px;margin:0 auto;align-self:stretch;display:flex;flex-direction:column; }
+html:has(.drama-studio.sd-studio-layout) { scrollbar-gutter:stable; }
+.drama-studio.sd-studio-layout .sd-workspace { max-width:1280px;margin:0 auto;align-self:start;display:flex;flex-direction:column; }
 .sd-studio-layout .sd-story-grid { grid-template-columns:minmax(0,1fr) minmax(240px,360px);align-items:start; }
 .sd-studio-layout .sd-story-grid>.sd-poster { aspect-ratio:4/5;min-height:0; }
 .sd-studio-layout .sd-window { overflow:visible; }
-.sd-studio-layout .sd-project-heading { padding:18px 22px 12px;align-items:flex-start; }
+.sd-studio-layout .sd-project-heading { padding:24px 24px 18px;gap:24px;align-items:flex-start; }
+.sd-studio-layout .sd-project-heading>.sd-actions { flex-shrink:0; }
 .sd-studio-layout .sd-project-heading>div:first-child { flex:1; }
 .sd-studio-layout .sd-title-input { width:100%;font-size:22px!important; }
 .sd-studio-layout .sd-project-heading p { margin-top:3px; }
 .sd-studio-layout .sd-kicker { margin-bottom:4px; }
-.sd-studio-layout .sd-stage { padding:14px 22px 20px;min-height:400px;flex:1; }
+.sd-studio-layout .sd-stepper { margin:0 24px;padding:5px;gap:4px;border:1px solid var(--sd-line);border-radius:12px;background:var(--sd-panel); }
+.sd-studio-layout .sd-stepper button { padding:10px 8px;border-radius:8px; }
+.sd-studio-layout .sd-stepper button[aria-current="step"] { background:var(--sd-soft); }
+.sd-studio-layout .sd-stepper button[aria-current="step"]::after { display:none; }
+.sd-studio-layout .sd-stage { padding:18px 24px 20px;min-height:0;flex:none; }
+.sd-studio-layout .sd-bottom { margin:0 24px 24px;padding:16px 20px;border:1px solid var(--sd-line);border-radius:12px;box-shadow:0 -8px 24px color-mix(in srgb,var(--sd-bg) 70%,transparent); }
 .sd-studio-layout .sd-section-head { margin:14px 0; }
 .sd-studio-layout .sd-section-head h2 { font-size:18px; }
+/* Only the editor contents vary between stages; the surrounding frame stays fixed. */
+.sd-writing-layout .sd-story-grid { grid-template-columns:minmax(0,1fr) 300px;gap:24px;align-items:start; }
+.sd-writing-layout .sd-story-grid>.sd-panel { padding:20px; }
+.sd-writing-layout .sd-section-head { margin:0 0 16px; }
+.sd-writing-layout .sd-chips button { min-height:32px;padding:6px 10px; }
+.sd-writing-layout .sd-story-text { min-height:clamp(190px,18vh,240px);line-height:1.9;font-size:14px;padding:14px; }
+.sd-writing-layout .sd-story-grid>.sd-panel>.sd-actions { margin-top:14px;padding-top:14px;border-top:1px solid var(--sd-line); }
+.sd-writing-layout .sd-story-grid>.sd-poster { aspect-ratio:4/5;min-height:0; }
+.sd-writing-layout .sd-poster-text { left:24px;right:24px;bottom:28px; }
+.sd-writing-layout .sd-bottom>button:first-child:disabled { display:none; }
 .sd-studio-layout .sd-cast-layout { grid-template-columns:minmax(0,1fr) minmax(360px,440px);align-items:start;gap:24px;max-width:1200px; }
 .sd-studio-layout .sd-cast-layout>div { min-width:0; }
 .sd-studio-layout .sd-cast-layout.sd-cast-single { grid-template-columns:minmax(0,320px) minmax(360px,440px); }
@@ -101,6 +118,20 @@
 .drama-studio .sd-detail-drawer .sd-production { margin:0 0 20px;padding:0;border:0; }
 .drama-studio .sd-shot-list-row small { white-space:nowrap; }
 .sd-generation-scope { max-height:130px;overflow:auto;padding-left:22px;font-size:13px; }
+.sd-generation-content .sd-generation-summary { padding:16px;border:1px solid var(--sd-line);border-radius:10px;background:var(--sd-surface); }
+.sd-generation-content .sd-generation-summary>strong { font-size:16px; }
+.sd-generation-content .sd-generation-summary>p { color:var(--sd-muted);margin-top:4px; }
+.sd-generation-content .sd-generation-price { display:flex;align-items:center;gap:6px;margin-top:12px; }
+.sd-generation-content .sd-generation-price strong { color:var(--sd-violet);font-size:26px; }
+.sd-generation-content>.ant-alert { margin-top:12px; }
+.sd-generation-content .sd-generation-settings { margin:0;padding:0;border:0;min-width:0; }
+.sd-voice-inline { margin-top:16px;min-width:0; }
+.sd-voice-inline>.ant-btn { width:100%;white-space:normal;height:auto;min-height:40px; }
+.sd-voice-inline .ant-select { max-width:100%; }
+.sd-inspector .sd-voice-inline input { scroll-margin-top:60px; }
+.sd-voice-inline section>.ant-btn-link { padding-left:0;font-size:12px; }
+.sd-generation-content .ant-collapse-header { padding-left:0!important;padding-right:0!important; }
+.sd-generation-content .ant-collapse-content-box { padding:0 0 12px!important; }
 .sd-reference-thumbnails { display:flex;gap:8px;flex-wrap:wrap;margin:8px 0; }
 .sd-reference-thumbnails figure { margin:0;max-width:90px;font-size:11px;text-align:center; }
 .sd-reference-thumbnails img { width:64px;height:70px;object-fit:contain;border-radius:6px;background:#101018; }
@@ -119,6 +150,18 @@
   .drama-studio .sd-assembly { grid-template-columns:160px minmax(180px,1fr) minmax(250px,1fr); }
 }
 @media(max-width:700px) {
+  .sd-studio-layout .sd-project-heading { gap:10px; }
+  .sd-studio-layout .sd-project-heading>.sd-actions { flex-wrap:wrap;gap:6px; }
+  .sd-studio-layout .sd-project-heading>.sd-actions button { padding:6px 9px;min-height:34px;font-size:12px; }
+  .sd-studio-layout .sd-stepper { margin:0 12px;gap:0;padding:4px; }
+  .sd-studio-layout .sd-stepper button { padding:9px 2px; }
+  .sd-studio-layout .sd-command-bar { margin-bottom:12px; }
+  .sd-writing-layout .sd-story-grid>.sd-panel { padding:18px 16px; }
+  .sd-writing-layout .sd-section-head { margin-bottom:16px; }
+  .sd-writing-layout .sd-section-head h2 { font-size:17px; }
+  .sd-writing-layout .sd-story-text { min-height:220px;font-size:16px; }
+  .sd-studio-layout .sd-bottom { margin:0 12px 12px;padding:12px; }
+  .sd-writing-layout .sd-bottom>button:last-child { width:100%; }
   .sd-studio-layout .sd-project-heading { padding:14px 16px;flex-wrap:wrap; }.sd-studio-layout .sd-project-heading>div:first-child { flex-basis:100%; }
   .sd-studio-layout .sd-title-input { font-size:19px!important; }.sd-studio-layout .sd-project-heading p { display:none; }
   .sd-studio-layout .sd-stage { padding:12px!important; }.sd-studio-layout .sd-command-bar { padding:9px;gap:5px; }
@@ -129,4 +172,14 @@
   .drama-studio .sd-inspector { order:2;max-height:65vh; }.drama-studio .sd-edit-timeline { order:1;position:sticky;top:0;z-index:5; }
   .drama-studio .sd-assembly .sd-player { width:190px;max-height:340px; }.drama-studio .sd-shot-list { max-height:210px; }
   .drama-studio .sd-command-next .sd-eyebrow { display:none; }.drama-studio .sd-timeline-head>span { display:none; }
+}
+.drama-studio .sd-direction-settings { margin: 18px 0; }
+.drama-studio .sd-direction-settings .ant-collapse { margin-top: 12px; }
+.drama-studio .sd-role-production { display: grid; gap: 10px; margin: 14px 0; }
+.drama-studio .sd-shot-direction { padding: 12px 0; border-block: 1px solid var(--sd-line, #e5e7eb); margin: 12px 0; }
+.drama-studio .sd-episodes { margin-top: 12px; flex-wrap: wrap; }
+.drama-studio .sd-episodes .ant-select { width: 160px; min-width: 150px; flex: 0 0 160px; }
+.drama-studio .sd-episodes .ant-input { max-width: 200px; }
+@media (min-width: 981px) {
+  .sd-studio-layout .sd-cast-layout .sd-editor { max-height: 680px; overflow-y: auto; scrollbar-gutter: stable; }
 }

@@ -8,10 +8,14 @@ export function dramaTemplateSnapshot(input: DramaPlan): DramaPlan {
   plan.step = 0; plan.storyConfirmed = false; plan.castConfirmed = false; plan.storyboardConfirmed = false;
   plan.production = { provider: 'akool-maas', models: {} };
   delete plan.guide;
-  for (const role of [...plan.characters, ...plan.scenes]) delete role.selected;
-  for (const shot of plan.shots) {
-    delete shot.image; delete shot.video; delete shot.voice;
-    delete shot.captions; delete shot.captionSource; delete shot.trimStart;
+  for (const role of [...plan.characters, ...plan.scenes]) { delete role.selected; delete role.turnaround; delete role.voiceBinding; }
+  for (const episode of [plan, ...(plan.episodes || [])]) {
+    episode.step = 0; episode.storyConfirmed = false; episode.castConfirmed = false; episode.storyboardConfirmed = false;
+    for (const shot of episode.shots) {
+      delete shot.image; delete shot.video; delete shot.voice;
+      delete shot.captions; delete shot.captionSource; delete shot.trimStart;
+    }
+    delete episode.settings.music;
   }
   delete plan.settings.music;
   return plan;

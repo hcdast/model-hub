@@ -31,6 +31,15 @@ const denied = new BlockList();
 for (const [address, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['100.64.0.0', 10], ['192.0.0.0', 24], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]] as const) denied.addSubnet(address, prefix, 'ipv4');
 for (const [address, prefix] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['2001:db8::', 32]] as const) denied.addSubnet(address, prefix, 'ipv6');
 export function publicMediaAddress(address: string) { const family = isIP(address); if (family === 6 && /^(?:0*:){1,5}ffff:/i.test(address)) return false; return !!family && !denied.check(address, family === 4 ? 'ipv4' : 'ipv6'); }
+export class DramaMediaHttpError extends Error {
+  constructor(readonly status: number) {
+    const reason = [401, 403].includes(status) ? '素材服务拒绝访问，请检查素材读取权限或刷新访问链接'
+      : [404, 410].includes(status) ? '素材不存在或链接已过期，请重新获取素材'
+      : status === 429 ? '素材服务请求过于频繁，请稍后重试'
+      : status >= 500 ? '素材服务暂时不可用，请稍后重试' : '素材下载失败';
+    super(`${reason}（HTTP ${status}）`);
+  }
+}
 /** Resolve and pin public IPs at connection time, including every redirect. No shell or remote FFmpeg URLs. */
 export async function downloadDramaMedia(raw: string, redirects = 0, expiresAt = Date.now() + 45000, maxBytes = 60 * 1024 * 1024): Promise<Buffer> {
   if (expiresAt <= Date.now()) throw new Error('素材下载超时');
@@ -41,11 +50,15 @@ export async function downloadDramaMedia(raw: string, redirects = 0, expiresAt =
     const request = (url.protocol === 'https:' ? https : http).get(url, { timeout: 30000, lookup: ((host: string, options: { all?: boolean }, callback: any) => {
       lookup(host, { all: true }, (error, addresses) => {
         if (error || !addresses.length || addresses.some(a => !publicMediaAddress(a.address))) return callback(new Error('素材地址必须解析为公网地址'));
-        if (options?.all) callback(null, [addresses[0]]); else callback(null, addresses[0].address, addresses[0].family);
+        // Preserve Node's connection fallback while pinning every address to the validated public set.
+        if (options?.all) callback(null, addresses); else { const address = addresses.find(a => a.family === 4) || addresses[0]; callback(null, address.address, address.family); }
       });
     }) as any }, response => {
       if ([301, 302, 303, 307, 308].includes(response.statusCode || 0) && response.headers.location) { response.resume(); downloadDramaMedia(new URL(response.headers.location, url).href, redirects + 1, expiresAt, maxBytes).then(resolve, reject); return; }
-      if (response.statusCode !== 200) { response.resume(); reject(new Error('素材下载失败，请检查链接是否已过期')); return; }
+      if (response.statusCode !== 200) {
+        response.resume();
+        reject(new DramaMediaHttpError(response.statusCode || 0)); return;
+      }
       const chunks: Buffer[] = []; let size = 0;
       response.on('data', chunk => { size += chunk.length; if (size > maxBytes) request.destroy(new Error(`单个素材超过 ${maxBytes / 1024 / 1024} MiB 下载限制`)); else chunks.push(chunk); });
       response.on('end', () => resolve(Buffer.concat(chunks))); response.on('error', reject);
@@ -56,6 +69,7 @@ export async function downloadDramaMedia(raw: string, redirects = 0, expiresAt =
   });
 }
 interface RenderJob { candidateId: string; projectId: string; ownerId: string; plan: DramaPlan; candidates: DramaCandidate[] }
+interface RenderCapabilities { mp4: boolean; subtitles: boolean; reason: string }
 
 @Injectable()
 @Processor('short-drama-render')
@@ -63,6 +77,8 @@ export class ShortDramaRenderService {
   private readonly logger = new Logger(ShortDramaRenderService.name);
   private readonly voiceChecks = new Map<string, Promise<DramaVoiceTiming[]>>();
   private readonly inspections = new Map<string, Promise<DramaVisualReport | CaptionReport>>();
+  private capabilityCache?: { key: string; expiresAt: number; value: RenderCapabilities };
+  private capabilityCheck?: { key: string; promise: Promise<RenderCapabilities> };
   constructor(
     @InjectModel(ShortDramaProject.name) private readonly projects: Model<ShortDramaProject>,
     @InjectModel(ShortDramaCandidate.name) private readonly candidates: Model<ShortDramaCandidate>,
@@ -70,9 +86,25 @@ export class ShortDramaRenderService {
     private readonly assets: WorkflowAssetService,
   ) {}
   async capabilities() {
+    const key = JSON.stringify([binary(), probeBinary(), font()]);
+    if (this.capabilityCache?.key === key && this.capabilityCache.expiresAt > Date.now()) return this.capabilityCache.value;
+    if (this.capabilityCheck?.key === key) return this.capabilityCheck.promise;
+    const promise = this.probeCapabilities();
+    this.capabilityCheck = { key, promise };
     try {
-      await execute(binary(), ['-version'], { timeout: 5000, windowsHide: true });
-      await execute(probeBinary(), ['-version'], { timeout: 5000, windowsHide: true });
+      const value = await promise;
+      // Avoid spawning FFmpeg/FFprobe again for every open dialog and submission.
+      // Failures remain retryable; a changed binary/font configuration gets a new key.
+      if (value.mp4) this.capabilityCache = { key, expiresAt: Date.now() + 30000, value };
+      return value;
+    } finally { if (this.capabilityCheck?.promise === promise) this.capabilityCheck = undefined; }
+  }
+  private async probeCapabilities(): Promise<RenderCapabilities> {
+    try {
+      await Promise.all([
+        execute(binary(), ['-version'], { timeout: 5000, windowsHide: true }),
+        execute(probeBinary(), ['-version'], { timeout: 5000, windowsHide: true }),
+      ]);
       return { mp4: true, subtitles: !!font(), reason: font() ? '' : '未配置中文字体，暂不能烧录字幕；仍可导出无字幕视频和 SRT。' };
     } catch { return { mp4: false, subtitles: false, reason: '成片服务无法运行 FFmpeg 或 FFprobe。请联系管理员检查两个程序路径，已完成的镜头会保留。' }; }
   }
@@ -89,21 +121,26 @@ export class ShortDramaRenderService {
     } finally { await fs.rm(dir, { recursive: true, force: true }); }
   }
   private async inspectVoices(ownerId: string, projectId: string, plan: DramaPlan, candidates: DramaCandidate[]): Promise<DramaVoiceTiming[]> {
-    const result: DramaVoiceTiming[] = [];
+    const shots = plan.shots.filter(s => s.voice), result: DramaVoiceTiming[] = new Array(shots.length);
     const deadline = Date.now() + 55000;
-    // Sequential and bounded by the plan's 24-shot limit. Successful measurements
-    // are cached against the exact archived URL; failed reads remain retryable.
-    for (const shot of plan.shots.filter(s => s.voice)) {
-      if (Date.now() > deadline - 20000) { result.push({ shotId: shot.id, voiceId: shot.voice, error: '本次检查用时较长，请重新检查以继续读取剩余旁白' }); continue; }
+    let cursor = 0;
+    // Two bounded readers overlap downloads without launching a decoder per shot.
+    // Keep results in shot order and reuse only exact-URL successful measurements.
+    const read = async () => { while (cursor < shots.length) {
+      const index = cursor++, shot = shots[index];
       const candidate = candidates.find(c => c.id === shot.voice)!;
       const cached = candidate as DramaCandidate & { measuredVoiceSeconds?: number; measuredVoiceUrl?: string };
       try {
-        const seconds = cached.measuredVoiceUrl === candidate.url && Number.isFinite(cached.measuredVoiceSeconds) && cached.measuredVoiceSeconds! > 0
-          ? cached.measuredVoiceSeconds! : await this.voiceSeconds(candidate.url!);
+        const valid = cached.measuredVoiceUrl === candidate.url && Number.isFinite(cached.measuredVoiceSeconds) && cached.measuredVoiceSeconds! > 0;
+        if (!valid && Date.now() > deadline - 20000) {
+          result[index] = { shotId: shot.id, voiceId: shot.voice, error: '本次检查用时较长，请重新检查以继续读取剩余旁白' }; continue;
+        }
+        const seconds = valid ? cached.measuredVoiceSeconds! : await this.voiceSeconds(candidate.url!);
         if (seconds !== cached.measuredVoiceSeconds || candidate.url !== cached.measuredVoiceUrl) await this.candidates.updateOne({ id: candidate.id, ownerId, projectId, url: candidate.url }, { $set: { measuredVoiceSeconds: seconds, measuredVoiceUrl: candidate.url } });
-        result.push({ shotId: shot.id, voiceId: candidate.id, seconds });
-      } catch { result.push({ shotId: shot.id, voiceId: candidate.id, error: '旁白无法读取，请重试检查，或重新选用可播放的音频' }); }
-    }
+        result[index] = { shotId: shot.id, voiceId: candidate.id, seconds };
+      } catch { result[index] = { shotId: shot.id, voiceId: candidate.id, error: '旁白无法读取，请重试检查，或重新选用可播放的音频' }; }
+    } };
+    await Promise.all(Array.from({ length: Math.min(2, shots.length) }, () => read()));
     return result;
   }
   async timing(ownerId: string, projectId: string, revision: number): Promise<DramaTimingReport> {
@@ -264,7 +301,7 @@ export class ShortDramaRenderService {
       args.push('-t', String(plan.shots.reduce((sum, s) => sum + s.duration, 0)), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', 'final.mp4');
       await ffmpeg(args);
       const asset = await this.uploadRender(ownerId, plan.title, join(dir, 'final.mp4'));
-      await this.candidates.updateOne({ id: candidateId, projectId }, { $set: { status: 'succeeded', completedAt: new Date(), url: asset.url, text: srtText(plan) } });
+      await this.candidates.updateOne({ id: candidateId, projectId }, { $set: { status: 'succeeded', completedAt: new Date(), url: asset.url, assetId: asset.id, text: srtText(plan) } });
       await job.progress(100);
     } catch (error) {
       const message = (error as Error).message;

@@ -26,6 +26,7 @@ export function patchShotGroup(plan: DramaPlan, ids: string[], patch: { characte
   const shots = plan.shots.map(shot => {
     if (!ids.includes(shot.id)) return shot;
     const next = { ...shot, ...patch };
+    if (patch.characterIds && next.speakerId && !patch.characterIds.includes(next.speakerId)) delete next.speakerId;
     if (patch.duration !== undefined) {
       next.subtitleEnd = Math.min(next.subtitleEnd ?? patch.duration, patch.duration);
       next.subtitleStart = Math.max(0, Math.min(next.subtitleStart || 0, next.subtitleEnd - 0.1));

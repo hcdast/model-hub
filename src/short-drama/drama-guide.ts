@@ -44,10 +44,10 @@ export function dramaGuide(project: DramaProject) {
   const videoDone = imageDone && video.selected.length === video.total;
   const wantsVoice = p.guide?.narration !== false;
   const voiceDone = videoDone && (!wantsVoice || voice.selected.length === voice.total);
-  const exports = candidates.filter(c => c.kind === 'export' && c.status === 'succeeded' && c.url).length;
   const version = exportVersionState(p,candidates);
+  const exports = version.exports.length;
   const captionsNeedReview = p.settings.subtitles && p.shots.some(captionsStale);
-  const activeExports = candidates.filter(c => c.kind === 'export' && ['pending','running'].includes(c.status)).length;
+  const activeExports = candidates.filter(c => c.kind === 'export' && ['pending','running'].includes(c.status) && (c.renderSource?.manifest.episodeId || 'episode-1') === (p.episodeId || 'episode-1')).length;
   const count = (m: ReturnType<typeof guideMedia>) => `已选 ${m.selected.length}/${m.total} · 待选 ${m.ready.length + m.review.length} · 制作中 ${m.working.length} · 待补 ${m.missing.length}`;
   const stages: GuideStage[] = [
     { title: '确认故事', detail: storyDone ? '故事已确认，修改后需要再次确认' : '写清主角、冲突与结局，再确认故事', done: storyDone, step: 0 },

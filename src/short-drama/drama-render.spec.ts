@@ -41,6 +41,42 @@ describe('Short drama export preflight', () => {
     jest.mocked(h.service.capabilities).mockResolvedValue({ mp4: true, subtitles: false, reason: '缺少中文字体' });
     await expect(h.service.start('owner', 'project', 2, randomUUID())).rejects.toThrow('缺少中文字体'); expect(h.queue.add).not.toHaveBeenCalled();
   });
+  it('shares encoder checks and briefly caches successful results, while failed checks remain retryable', async () => {
+    const h = setup(); jest.mocked(h.service.capabilities).mockRestore();
+    let release!: (value: any) => void;
+    const probe = jest.spyOn(h.service as any, 'probeCapabilities').mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      const first = h.service.capabilities(), second = h.service.capabilities();
+      expect(probe).toHaveBeenCalledTimes(1);
+      release({ mp4: true, subtitles: true, reason: '' }); await Promise.all([first, second]);
+      await h.service.capabilities(); expect(probe).toHaveBeenCalledTimes(1);
+      now.mockReturnValue(32000);
+      probe.mockResolvedValueOnce({ mp4: false, subtitles: false, reason: '暂不可用' });
+      expect((await h.service.capabilities()).mp4).toBe(false);
+      probe.mockResolvedValueOnce({ mp4: true, subtitles: true, reason: '' });
+      expect((await h.service.capabilities()).mp4).toBe(true); expect(probe).toHaveBeenCalledTimes(3);
+    } finally { now.mockRestore(); }
+  });
+  it('checks two narration files concurrently, shares the request and keeps shot order', async () => {
+    const h = setup(), originals = await h.candidates.find().lean();
+    h.plan.shots = Array.from({ length: 3 }, (_, i) => ({ ...h.plan.shots[0], id: 'shot' + i, image: undefined, video: undefined, voice: 'voice' + i })) as any;
+    h.plan.storyboardConfirmed = false;
+    h.candidates.find.mockReturnValue({ select() { return this; }, lean: async () => [...originals, ...h.plan.shots.map((shot, i) => ({ id: 'voice' + i, kind: 'voice', targetId: shot.id, status: 'succeeded', url: 'https://media.example/voice' + i }))] } as any);
+    const releases: Array<(seconds: number) => void> = [];
+    let startedTwo!: () => void, startedThree!: () => void;
+    const two = new Promise<void>(resolve => { startedTwo = resolve; }), three = new Promise<void>(resolve => { startedThree = resolve; });
+    const probe = jest.spyOn(h.service as any, 'voiceSeconds').mockImplementation(() => new Promise(resolve => {
+      releases.push(resolve); if (releases.length === 2) startedTwo(); if (releases.length === 3) startedThree();
+    }));
+    const first = h.service.timing('owner', 'project', 2), duplicate = h.service.timing('owner', 'project', 2);
+    await two; expect(probe).toHaveBeenCalledTimes(2);
+    releases[1](2); await three; expect(probe).toHaveBeenCalledTimes(3);
+    releases[2](3); releases[0](1);
+    const [a, b] = await Promise.all([first, duplicate]);
+    expect(a.voices.map(v => v.seconds)).toEqual([1, 2, 3]); expect(b).toEqual(a);
+    expect(h.candidates.updateOne).toHaveBeenCalledTimes(3);
+  });
   it('keeps inspection ownership and revision checks, and reuses exact-URL visual and speech measurements',async()=>{
     const h=setup(),originals=await h.candidates.find().lean();
     (h.plan.shots[0] as any).voice='voice';

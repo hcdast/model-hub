@@ -219,10 +219,31 @@ for (const [width, height] of [[2424, 1267], [1440, 1400], [1440, 900], [768, 10
       expect(poster.width).toBeLessThanOrEqual(360);
       expect(form.width).toBeGreaterThan(poster.width * 1.5);
     }
+    const frame = () => page.evaluate(() => {
+      const selectors = ['.sd-workspace', '.sd-project-heading', '.sd-stepper', '.sd-command-bar'];
+      return Object.fromEntries(selectors.map(selector => {
+        const element = document.querySelector(selector), rect = element.getBoundingClientRect();
+        return [selector, { x: rect.x + scrollX, y: rect.y + scrollY, width: rect.width,
+          ...(selector === '.sd-workspace' ? {} : { height: rect.height }) }];
+      }));
+    });
+    const initialFrame = await frame();
+    const stepStyle = () => page.locator('.sd-stepper button[aria-current="step"]').evaluate(button => ({
+      radius: getComputedStyle(button).borderRadius,
+      indicator: getComputedStyle(button, '::after').display,
+    }));
+    const initialStepStyle = await stepStyle();
     await page.screenshot({ path: `output/drama-layout-${width}x${height}.png`, fullPage: true });
-    for (let step = 0; step < 5; step++) {
+    for (const step of [1, 2, 3, 4, 0]) {
       await page.getByTestId(`drama-step-${step}`).click();
       await expect(page.getByTestId(`drama-step-${step}`)).toHaveAttribute('aria-current', 'step');
+      const currentFrame = await frame();
+      for (const [selector, dimensions] of Object.entries(initialFrame)) {
+        for (const [dimension, value] of Object.entries(dimensions)) {
+          expect(Math.abs(currentFrame[selector][dimension] - value), `${selector} ${dimension} at step ${step}`).toBeLessThanOrEqual(1);
+        }
+      }
+      expect(await stepStyle()).toEqual(initialStepStyle);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       expect(overflow).toBeLessThanOrEqual(1);
       await expect(page.locator('.sd-bottom')).toBeInViewport();

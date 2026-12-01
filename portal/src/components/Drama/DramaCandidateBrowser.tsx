@@ -14,6 +14,7 @@ export default function DramaCandidateBrowser({projectId,kind,list,chosen,disabl
   const [filter,setFilter]=useState('usable'),[preview,setPreview]=useState<DramaCandidate>();
   const [dimensions,setDimensions]=useState<Record<string,{width:number;height:number}>>({});
   const measure=(id:string,size:{width:number;height:number})=>{if(size.width>0&&size.height>0)setDimensions(prev=>prev[id]?.width===size.width&&prev[id]?.height===size.height?prev:{...prev,[id]:size});};
+  const isChosen=(c:DramaCandidate)=>c.id===chosen || !!c.purpose && plan.characters.find(r=>r.id===c.targetId)?.turnaround===c.id;
   const current=list.find(c=>c.id===chosen && c.status==='succeeded' && c.url);
   const active=list.filter(c=>c.status==='running'||c.status==='pending'),failed=list.filter(c=>c.status==='failed');
   const rows=filter==='usable'?list.filter(c=>c.status==='succeeded'):filter==='working'?active:failed;
@@ -23,9 +24,9 @@ export default function DramaCandidateBrowser({projectId,kind,list,chosen,disabl
     <Segmented aria-label="候选范围" value={filter} onChange={value=>setFilter(String(value))} options={[{value:'usable',label:`可选 ${list.filter(c=>c.status==='succeeded').length}`},{value:'working',label:`制作中 ${active.length}`},{value:'failed',label:`失败记录 ${failed.length}`}]}/>
     {!rows.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={filter==='usable'?'尚无已完成候选，可先制作或上传素材':filter==='working'?'没有正在制作的候选':'没有失败记录'}/>}
     <div className="sd-candidates">{rows.map(c=><article key={c.id} className={`sd-candidate ${c.id===chosen?'chosen':''}`}>
-      <div className="sd-candidate-head"><strong>候选 {list.findIndex(item=>item.id===c.id)+1}</strong><Tag>{c.id===chosen?'当前使用':status[c.status]}</Tag></div>
+      <div className="sd-candidate-head"><strong>{c.purpose ? '多视图' : '候选'} {list.findIndex(item=>item.id===c.id)+1}</strong><Tag>{isChosen(c)?'当前使用':status[c.status]}</Tag></div>
       {c.url && media(c)}{dimensions[c.id] && <p className="sd-note">实际尺寸 {dimensions[c.id].width} × {dimensions[c.id].height}{['image','video'].includes(kind) && ` · ${visualWarnings(plan,{shotId:c.targetId,candidateId:c.id,kind:kind as 'image'|'video',...dimensions[c.id]}).join('；') || '画幅与输出尺寸匹配'}`}</p>}{meta(c)}
-      {c.status==='succeeded' && <div className="sd-actions"><Button size="small" onClick={()=>setPreview(c)}>{current && current.id!==c.id?'与当前对比':'放大预览'}</Button><Button size="small" disabled={disabled || c.id===chosen} onClick={()=>select(c)}>{c.id===chosen?'当前使用':'设为当前'}</Button></div>}
+      {c.status==='succeeded' && <div className="sd-actions"><Button size="small" onClick={()=>setPreview(c)}>{current && current.id!==c.id?'与当前对比':'放大预览'}</Button><Button size="small" disabled={disabled || isChosen(c)} onClick={()=>select(c)}>{isChosen(c)?'当前使用':c.purpose?'选为角色多视图':'设为当前'}</Button></div>}
       {c.error && <details><summary>查看失败原因</summary><p>{c.error}</p></details>}
       {(c.status==='pending'||c.status==='running') && c.taskId && <Button size="small" disabled={disabled} onClick={()=>cancel(c)}>取消这一项</Button>}
     </article>)}</div>

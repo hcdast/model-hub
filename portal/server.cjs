@@ -19,7 +19,7 @@ function createPortalServer({ root = path.join(__dirname, 'dist'), apiTarget = p
         res.writeHead(response.statusCode || 502, response.headers);
         response.pipe(res);
       });
-      proxy.setTimeout(60000, () => proxy.destroy(new Error('API timeout')));
+      proxy.setTimeout(/^\/v1\/drama-studio\/(?:projects\/[^/]+\/quotes|quotes\/[^/]+\/confirm)$/.test(targetPath) ? 180000 : 60000, () => proxy.destroy(new Error('API timeout')));
       proxy.on('error', () => {
         if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ code: 502, message: 'API service unavailable' }));

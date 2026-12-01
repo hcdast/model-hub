@@ -1,0 +1,59 @@
+import { useCallback, useState } from 'react';
+import { Alert, Button, Input, Modal, Select, Spin, Tag } from 'antd';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { studioApi } from '../../services/studio-api';
+import type { StudioCommand, StudioProject } from '../../services/studio-api';
+import { STUDIO_STAGES } from '../../../../src/drama-studio/studio.types';
+import type { StudioNodeType, StudioStage } from '../../../../src/drama-studio/studio.types';
+import { useStudioProject } from '../../hooks/useStudioProject';
+import { QuoteDialog, studioError, StudioTheme } from './StudioCommon';
+import StudioCanvas from './StudioCanvas';
+import StudioInspector from './StudioInspector';
+import StudioAgent from './StudioAgent';
+import StudioScript from './StudioScript';
+import StudioProduction from './StudioProduction';
+import StudioMotionSetup from './StudioMotionSetup';
+import StudioVideoBatch from './StudioVideoBatch';
+import StudioDialogueTrial from './StudioDialogueTrial';
+import { voiceCharacter } from '../../../../src/drama-studio/studio-voice';
+
+const modelTypes: Record<StudioNodeType, string[]> = { character: ['textToImage', 'imageToImage'], scene: ['textToImage', 'imageToImage'], prop: ['textToImage', 'imageToImage'], image: ['textToImage', 'imageToImage'], video: ['imageToVideo', 'textToVideo'], voice: ['tts'], audio: ['music'], text: ['textGenerate'] };
+export default function StudioWorkspace() {
+  const { id = '' } = useParams(), [params, setParams] = useSearchParams(), state = useStudioProject(id);
+  const { view, command, run, busy, error, setError, acceptProject, refresh } = state;
+  const [selected, setSelected] = useState<string[]>([]), [inspector, setInspector] = useState<string>(), [generate, setGenerate] = useState<string[]>(), [settingsOpen, setSettingsOpen] = useState(false);
+  const p = view?.project;
+  const episodeId = p?.episodes.some(e => e.id === params.get('episode')) ? params.get('episode')! : p?.episodes[0].id || '';
+  const stage: StudioStage = STUDIO_STAGES.some(s => s.id === params.get('stage')) ? params.get('stage') as StudioStage : 'assets';
+  const scriptPage = params.get('page') === 'script', mode = ['canvas', 'list', 'timeline'].includes(params.get('view') || '') ? params.get('view')! : 'canvas';
+  const inspect = useCallback((nodeId: string) => { setInspector(nodeId); setSelected([nodeId]); }, []);
+  const requestGenerate = useCallback((ids: string[]) => { setGenerate(ids); }, []);
+  function navigate(values: Record<string, string | undefined>) { const next = new URLSearchParams(params); Object.entries(values).forEach(([k, v]) => v ? next.set(k, v) : next.delete(k)); if ('stage' in values || 'page' in values || 'episode' in values) next.delete('handoff'); setError(''); setParams(next); if ('episode' in values || 'stage' in values || 'page' in values) { setSelected([]); setInspector(undefined); } }
+  if (!p || !view) return <StudioTheme><div className="studio-loading">{error ? <Alert type="error" message={error} action={<Button onClick={() => void refresh().catch(e => setError(studioError(e)))}>重试</Button>} /> : <Spin size="large" />}<Link to="/create">返回创作首页</Link></div></StudioTheme>;
+  const episode = p.episodes.find(e => e.id === episodeId)!, assets = p.nodes.filter(n => !n.episodeId), shots = p.shots.filter(s => s.episodeId === episodeId && !s.dialogueTrial);
+  const actualSelected = selected.filter(id => p.nodes.some(n => n.id === id)), selectedNode = p.nodes.find(n => n.id === inspector);
+  const generateNodes = generate?.map(id => p.nodes.find(n => n.id === id)).filter((n): n is NonNullable<typeof n> => !!n) || [];
+  const groups = [...new Set(generateNodes.map(n => n.type))];
+  const common = { project: p, episodeId, stage, mode, candidates: view.candidates, selected: actualSelected, busy, command, onSelect: setSelected, onInspect: inspect, onGenerate: requestGenerate, setError };
+  return <StudioTheme><div className="studio-workspace">
+    <aside className="studio-rail"><Link to="/create" className="studio-brand" aria-label="创作首页">M</Link><Link to="/works"><span>▣</span>项目</Link><button className={scriptPage ? 'active' : ''} onClick={() => navigate({ page: 'script' })}><span>▤</span>剧本</button><button className={!scriptPage && stage === 'assets' ? 'active' : ''} onClick={() => navigate({ page: undefined, stage: 'assets' })}><span>◇</span>资产</button><button onClick={() => navigate({ page: undefined, stage: 'production', view: 'list' })}><span>◷</span>任务</button><Link className="studio-rail-bottom" to="/create"><span>＋</span>创作</Link></aside>
+    <div className="studio-workspace-main"><header className="studio-project-header"><Link to="/create">← 返回创作首页</Link><b title={p.title}>{p.title}</b><Select aria-label="当前剧集" value={episodeId} options={p.episodes.map(e => ({ value: e.id, label: e.title }))} onChange={value => navigate({ episode: value })} /><Button size="small" disabled={busy} onClick={() => void command([{ type: 'episode.add', title: `第 ${p.episodes.length + 1} 集` }])}>＋ 集</Button><span className="studio-header-save">{busy ? '保存中…' : `已保存 · r${p.revision}`}</span><Tag>{p.settings.ratio}</Tag><Button size="small" onClick={() => setSettingsOpen(true)}>项目设置</Button></header>
+      <nav className="studio-stage-nav">{STUDIO_STAGES.map((s, i) => <button key={s.id} className={!scriptPage && stage === s.id ? 'active' : ''} onClick={() => navigate({ page: undefined, stage: s.id })}>{i + 1} {s.label}</button>)}</nav>
+      {error && <Alert className="studio-top-alert" showIcon type="error" message={error} closable onClose={() => setError('')} />}
+      {view.pendingSubmissions?.map(q => <Alert key={q.id} className="studio-top-alert" type="warning" showIcon message={`有一笔生成请求正在提交或等待核实（预估 ${q.estimatedCost} 积分）`} description="继续核实会复用原请求编号，避免因网络中断重复提交。" action={<Button disabled={busy || !q.canResume} onClick={() => void run(async project => { await studioApi.confirm(q.id); return studioApi.get(project.id); }, state.accept)}>{q.canResume ? '继续核实原请求' : '正在提交'}</Button>} />)}
+      <main className="studio-work-area">
+        {params.get('handoff') === '1' && <Alert className="studio-handoff" type="success" showIcon closable onClose={() => navigate({ handoff: undefined })} message="剧本与制作清单已带入" description={<span>{p.episodes.length} 集 · {assets.filter(n => n.type === 'character').length} 角色 · {assets.filter(n => n.type === 'scene').length} 场景 · {p.shots.length} 镜头草案 <Button type="link" size="small" onClick={() => navigate({ page: 'script', handoff: undefined })}>查看剧本</Button></span>} />}
+        {scriptPage ? <StudioScript key={episodeId} project={p} episodeId={episodeId} busy={busy} command={command} onContinue={() => navigate({ page: undefined })} onImported={project => { acceptProject(project); navigate({ page: undefined, stage: 'assets' }); }} setError={setError} /> : <>
+          <div className="studio-work-toolbar"><div><b>{episode.title}</b><small>{stage === 'assets' ? '全剧资产 · 各集引用' : `${shots.length} 个镜头 · ${shots.reduce((sum, s) => sum + s.duration, 0)} 秒`}</small></div><div className="studio-view-switch">{[['canvas', '创作画布'], ['list', '制作列表'], ['timeline', '时间线']].map(([id, label]) => <button key={id} className={mode === id ? 'active' : ''} onClick={() => navigate({ view: id })}>{label}</button>)}</div><StudioMotionSetup project={p} episodeId={episodeId} busy={busy} command={command} />{stage !== 'assets' && stage !== 'delivery' && <StudioVideoBatch project={p} episodeId={episodeId} candidates={view.candidates} busy={busy} onGenerate={requestGenerate} />}<Button size="small" disabled={busy} onClick={() => void command([{ type: 'shot.add', episodeId, title: `镜头 ${shots.length + 1}` }])}>＋ 新增镜头</Button></div>
+          {stage==='production' && <StudioDialogueTrial project={p} episodeId={episodeId} busy={busy} command={command} onInspect={inspect}/>}
+          {mode === 'canvas' && stage !== 'delivery' ? <StudioCanvas {...common} onCommand={command} /> : <StudioProduction {...common} />}
+        </>}
+      </main>
+      <StudioAgent key={p.id} project={p} episodeId={episodeId} selected={actualSelected} context={`${episode.title} / ${scriptPage ? '剧本' : STUDIO_STAGES.find(s => s.id === stage)?.label}`} disabled={busy} onLocate={ids => { const target = p.nodes.find(n => ids.includes(n.id)); const targetEpisode = target?.episodeId || p.episodes.find(e => ids.includes(e.id))?.id; if (targetEpisode && (!target || targetEpisode !== episodeId)) navigate({ episode: targetEpisode, page: target ? undefined : 'script' }); setSelected(ids.filter(id => p.nodes.some(n => n.id === id))); setInspector(undefined); }} onApplied={(project, ids) => { acceptProject(project); if (ids.length) requestGenerate(ids); }} onRefresh={refresh} />
+    </div>
+    {selectedNode && <StudioInspector node={selectedNode} project={p} candidates={view.candidates} busy={busy} command={command} onClose={() => setInspector(undefined)} onGenerate={requestGenerate} onAdopt={async (candidateId, stale) => { const project = await studioApi.adopt(p.id, p.revision, selectedNode.id, candidateId, stale); acceptProject(project); return true; }} onUpload={file => run(project => studioApi.upload(project.id, project.revision, selectedNode.id, file), state.accept)} onCancelCandidate={candidateId => run(project => studioApi.cancel(project.id, candidateId), state.accept)} />}
+    {generate && generateNodes.length > 0 && (groups.length === 1 ? <QuoteDialog key={generate.join(',')} title={`制作候选 · ${generateNodes.map(n => n.name).join('、')}`} types={modelTypes[generateNodes[0].type]} fixedConfigId={generateNodes[0].type === 'voice' ? voiceCharacter(p, generateNodes[0])?.voiceProfile?.configId : undefined} drivingAudio={generateNodes.some(n => n.type === 'video' && n.refs.some(r => r.purpose === 'voice'))} referenceCount={Math.min(...generateNodes.map(n => n.refs.filter(r => ['identity', 'space', 'composition', 'first-frame', 'prop'].includes(r.purpose) && p.nodes.find(target => target.id === r.nodeId)?.selectedCandidateId).length))} create={(configId, parameters) => studioApi.quote(p.id, generate, configId, parameters)} onCancel={() => setGenerate(undefined)} onSubmitted={() => { setGenerate(undefined); void refresh().catch(e => setError(studioError(e))); }} /> : <Modal open title="按素材类型分批制作" footer={null} onCancel={() => setGenerate(undefined)}><p>请先制作并选用上游参考资产，再生成依赖这些资产的镜头。</p>{groups.map(type => <p key={type}><Button onClick={() => setGenerate(generateNodes.filter(n => n.type === type).map(n => n.id))}>{generateNodes.filter(n => n.type === type).map(n => n.name).join('、')} →</Button></p>)}</Modal>)}
+    {settingsOpen && <ProjectSettings project={p} busy={busy} onClose={() => setSettingsOpen(false)} onSave={commands => void command(commands).then(result => { if (result) setSettingsOpen(false); })} />}
+  </div></StudioTheme>;
+}
+function ProjectSettings({ project: p, busy, onClose, onSave }: { project: StudioProject; busy: boolean; onClose: () => void; onSave: (c: StudioCommand[]) => void }) { const [title, setTitle] = useState(p.title), [style, setStyle] = useState(p.settings.style), [genre, setGenre] = useState(p.settings.genre), [ratio, setRatio] = useState(p.settings.ratio); return <Modal open title="项目设置" onCancel={onClose} confirmLoading={busy} onOk={() => onSave([{ type: 'project.update', title, settings: { style, genre, ratio } }])}><div className="studio-inspector-form"><label>名称<Input value={title} maxLength={120} onChange={e => setTitle(e.target.value)} /></label><label>题材<Input value={genre} maxLength={80} onChange={e => setGenre(e.target.value)} /></label><label>视觉风格<Input.TextArea value={style} maxLength={2000} onChange={e => setStyle(e.target.value)} /></label><label>画幅<Select value={ratio} options={['9:16', '16:9', '1:1'].map(value => ({ value }))} onChange={setRatio} /></label><small>调整风格与画幅后，请重新检查已制作素材。</small></div></Modal>; }

@@ -1,7 +1,11 @@
 import type { DramaCandidate, DramaKind, DramaPlan, DramaReference } from './drama.types';
 import { imageInputNames } from './drama-experience';
 
-export function shotReferences(plan: DramaPlan, kind: DramaKind, targetId: string): DramaReference[] {
+export function shotReferences(plan: DramaPlan, kind: DramaKind, targetId: string, purpose?: 'turnaround'): DramaReference[] {
+  if (purpose === 'turnaround' && kind === 'character') {
+    const role = plan.characters.find(r => r.id === targetId);
+    return role?.selected ? [{ kind: 'character', targetId, candidateId: role.selected, name: role.name }] : [];
+  }
   const shot = plan.shots.find(s => s.id === targetId);
   if (!shot || !['image', 'video'].includes(kind)) return [];
   if (kind === 'video') return shot.image ? [{ kind: 'image', targetId, candidateId: shot.image, name: shot.title || '分镜画面' }] : [];
@@ -25,8 +29,9 @@ export function referenceUsage(refs: DramaReference[], params: ReferenceParam[])
 }
 
 /** Server builds reference inputs from owned selected candidates, then freezes the actual usage. */
-export function applyShotReferences(plan: DramaPlan, kind: DramaKind, targetId: string, candidates: DramaCandidate[], params: ReferenceParam[], input: Record<string, unknown>) {
-  const refs = shotReferences(plan, kind, targetId), usage = referenceUsage(refs, params);
+export function applyShotReferences(plan: DramaPlan, kind: DramaKind, targetId: string, candidates: DramaCandidate[], params: ReferenceParam[], input: Record<string, unknown>, purpose?: 'turnaround') {
+  const refs = shotReferences(plan, kind, targetId, purpose), usage = referenceUsage(refs, params);
+  if (purpose === 'turnaround' && (!refs.length || !usage.used.length)) throw new Error('多视图需要已选用的角色定妆图和支持参考图的图生图模型');
   if (refs.length) for (const param of params) {
     if (param.name !== usage.field?.name && (imageInputNames.includes(param.name) || param.media?.kind === 'image')) delete input[param.name];
   }

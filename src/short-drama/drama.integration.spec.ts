@@ -8,28 +8,219 @@ import { emptyDramaPlan } from './drama.types';
 import { ForbiddenException } from '@nestjs/common';
 import { InsufficientBalanceException } from '../billing/exceptions/insufficient-balance.exception';
 import { renderManifest } from './drama-version';
+import { ProviderRegistry } from '../provider/provider.registry';
 import { DRAMA_RENDER_MAX_BYTES } from '../common/storage/asset-storage-limits';
+import { dramaLibraryEntry } from './drama-library';
+import { addDramaEpisode, switchDramaEpisode } from './drama-series';
 
 describe('Short drama persistence and authorized generation', () => {
   let mongo: MongoMemoryServer, db: Connection, service: ShortDramaService;
   let projects: Model<ShortDramaProject>, candidates: Model<ShortDramaCandidate>, quotes: Model<ShortDramaQuote>;
   let configs: Model<ModelConfig>, assets: Model<WorkflowAsset>;
+  const providers = new ProviderRegistry();
+  const providerConfig = { getResolved: jest.fn() };
   const keys = { ensureExecutionBillingKey: jest.fn() }, tasks = { createTask: jest.fn(), getTask: jest.fn(), cancelTask: jest.fn() }, policy = { assertNodesAllowed: jest.fn() };
   beforeAll(async () => {
+    for (const providerName of ['test', 'akool-openapi', 'akool-maas', 'wavespeed-ai']) providers.register({ providerName } as any);
     mongo = await MongoMemoryServer.create(); db = await createConnection(mongo.getUri()).asPromise();
     projects = db.model(ShortDramaProject.name, ShortDramaProjectSchema); candidates = db.model(ShortDramaCandidate.name, ShortDramaCandidateSchema); quotes = db.model(ShortDramaQuote.name, ShortDramaQuoteSchema);
     configs = db.model(ModelConfig.name, ModelConfigSchema); assets = db.model(WorkflowAsset.name, WorkflowAssetSchema);
     await Promise.all([projects.init(), candidates.init(), quotes.init()]);
-    service = new ShortDramaService(projects as any, candidates as any, quotes as any, configs as any, assets as any, keys as any, tasks as any, policy as any);
+    service = new ShortDramaService(projects as any, candidates as any, quotes as any, configs as any, assets as any, keys as any, tasks as any, policy as any, providers, providerConfig as any);
   }, 60000);
   afterAll(async () => { await db?.close(); await mongo?.stop(); });
   beforeEach(async () => {
     await Promise.all([projects.deleteMany({}), candidates.deleteMany({}), quotes.deleteMany({}), configs.deleteMany({}), assets.deleteMany({})]); jest.clearAllMocks();
+    providerConfig.getResolved.mockImplementation(async () => ({ enabled: true }));
     keys.ensureExecutionBillingKey.mockResolvedValue('private-billing-key'); tasks.createTask.mockResolvedValue({ taskId: 'task-real' }); tasks.getTask.mockResolvedValue({ status: 'PROCESSING' });
     await configs.create({ model_id: 'image-model', model_type: 'textToImage', model_name: '测试模型', provider: 'test', revision: 1,
       unit_price_map: { default: { unit_credit: 2 } }, params: { prompt: { type: 'string', required: true }, batch_quantity: { type: 'integer', required: false, default: 1 } } });
   });
   async function project() { return service.create('owner', { ...emptyDramaPlan(), story: '女孩在咖啡馆相遇', storyConfirmed: true, characters: [{ id: 'girl', name: '小雨', description: '短发风衣' }] }); }
+  it('generates turnarounds from the owned selected portrait without replacing it', async () => {
+    const p = await project();
+    const model = await configs.create({ model_id: 'turnaround-model', model_name: '多视图测试', model_type: 'imageToImage', provider: 'test', revision: 1, unit_price_map: { default: { unit_credit: 1 } }, params: { prompt: {type:'string',required:true}, images: {type:'array',items:{type:'string'},required:true}, aspect_ratio:{type:'string',enum:['16:9'],default:'16:9'} } });
+    await expect(service.quote('owner',p.id,'character',['girl'],String(model._id),{},'turnaround')).rejects.toThrow('定妆图');
+    await candidates.create({id:'portrait',ownerId:'owner',projectId:p.id,kind:'character',targetId:'girl',source:'upload',status:'succeeded',url:'https://media.example/portrait.png'});
+    const saved = await service.update('owner',p.id,p.revision,{...p.plan,characters:p.plan.characters.map(r=>({...r,selected:'portrait'}))});
+    const q = await service.quote('owner',p.id,'character',['girl'],String(model._id),{},'turnaround');
+    const stored = await quotes.findOne({id:q.id}).lean();
+    expect(stored?.items[0].input).toMatchObject({images:['https://media.example/portrait.png'],aspect_ratio:'16:9'});
+    expect(stored?.items[0].input.prompt).toContain('以输入的角色定妆图为唯一身份参考');
+    await service.confirm('owner',p.id,q.id);
+    expect((await candidates.findOne({id:stored!.items[0].id}).lean())?.purpose).toBe('turnaround');
+    expect((await service.find('owner',p.id)).plan.characters[0].selected).toBe('portrait');
+    expect(saved.plan.characters[0].selected).toBe('portrait');
+  });
+  it('uses the speaking character voice model and voice parameters in the actual paid task', async () => {
+    const config = await configs.create({model_id:'bound-voice',model_name:'角色音色测试',model_type:'tts',provider:'test',revision:1,unit_price_map:{default:{unit_credit:1}},params:{text:{type:'string',required:true},voice_id:{type:'string',required:true},speed:{type:'number',default:1}}});
+    const p = await service.create('owner',{...emptyDramaPlan(),story:'小雨读信',storyConfirmed:true,castConfirmed:true,characters:[{id:'rain',name:'小雨',description:'短发',voiceBinding:{name:'小雨音色',configId:String(config._id),parameters:{voice_id:'warm-girl',speed:0.9}}}],shots:[{id:'s',title:'读信',description:'读信',narration:'你好。',duration:5,characterIds:['rain'],speakerId:'rain'}]});
+    const q = await service.quote('owner',p.id,'voice',['s'],undefined,{voice_id:'wrong-default'});
+    await service.confirm('owner',p.id,q.id);
+    expect(tasks.createTask.mock.calls[0][1]).toMatchObject({model:'bound-voice',input:{text:'你好。',voice_id:'warm-girl',speed:0.9}});
+  });
+  it('persists episode switches and invalidates every episode when shared cast changes', async () => {
+    let p = await service.create('owner',{...emptyDramaPlan(),story:'第一集',storyConfirmed:true,castConfirmed:true,characters:[{id:'girl',name:'小雨',description:'短发'}],shots:[{id:'s1',title:'来信',description:'读信',narration:'你好',duration:5,characterIds:['girl'],shotSize:'中近景'}]});
+    p = await service.update('owner',p.id,p.revision,addDramaEpisode(p.plan,'episode-2'));
+    p = await service.update('owner',p.id,p.revision,{...p.plan,story:'第二集'});
+    p = await service.update('owner',p.id,p.revision,{...p.plan,storyConfirmed:true,castConfirmed:true});
+    p = await service.update('owner',p.id,p.revision,switchDramaEpisode(p.plan,'episode-1'));
+    expect(p.plan.storyConfirmed).toBe(true);
+    expect(p.plan.castConfirmed).toBe(true);
+    expect(p.plan.shots[0].shotSize).toBe('中近景');
+    p = await service.update('owner',p.id,p.revision,{...p.plan,characters:p.plan.characters.map(r=>({...r,description:'长发'}))});
+    expect(p.plan.castConfirmed).toBe(false);
+    expect(p.plan.episodes?.[0].castConfirmed).toBe(false);
+    expect(p.plan.episodes?.[0].story).toBe('第二集');
+    expect(p.plan.characters).toHaveLength(1);
+  });
+  it('batches a full library page while preserving detail views, owner isolation and pagination', async () => {
+    const plan = { ...emptyDramaPlan(), story: '来信', characters: [{ id: 'girl', name: '小雨', description: '短发' }] };
+    await projects.insertMany(Array.from({ length: 28 }, (_, i) => ({
+      id: `library-${i}`, ownerId: i === 27 ? 'other' : 'owner', archived: i === 26,
+      revision: 2, plan: { ...plan, title: `作品 [${i}]` },
+      updatedAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
+      history: [{ revision: 1, plan: { ...plan, story: '历史'.repeat(10000) }, savedAt: new Date(0) }],
+      budgetHolds: [{ quoteId: 'paid', amount: 2.5, settled: true }, { quoteId: 'held', amount: 1.25, settled: false }],
+    })));
+    await candidates.insertMany([
+      { id: 'old-image', ownerId: 'owner', projectId: 'library-25', kind: 'character', targetId: 'girl', source: 'model', status: 'succeeded', inputFingerprint: 'old', url: 'https://media.example/image.png', createdAt: new Date(0), references: [], archiveStatus: 'pending' },
+      { id: 'failed-voice', ownerId: 'owner', projectId: 'library-25', kind: 'voice', targetId: 'shot', source: 'model', status: 'failed', error: 'Insufficient balance for client private-id, required: 2', createdAt: new Date(1000) },
+      { id: 'export', ownerId: 'owner', projectId: 'library-24', kind: 'export', targetId: 'project', source: 'render', status: 'succeeded', url: 'https://media.example/film.mp4', renderSource: { revision: 2, manifest: renderManifest(plan) } },
+      { id: 'off-page', ownerId: 'owner', projectId: 'library-0', kind: 'image', targetId: 'shot', source: 'upload', status: 'succeeded' },
+      { id: 'foreign', ownerId: 'other', projectId: 'library-25', kind: 'image', targetId: 'shot', source: 'upload', status: 'succeeded' },
+    ]);
+    await quotes.insertMany([
+      { id: 'pending', ownerId: 'owner', projectId: 'library-25', status: 'submitting' },
+      { id: 'finished', ownerId: 'owner', projectId: 'library-25', status: 'submitted' },
+      { id: 'foreign', ownerId: 'other', projectId: 'library-25', status: 'submitting' },
+    ].map(q => ({ ...q, revision: 2, kind: 'voice', model: {}, items: [{ id: 'one', input: { text: '旁白'.repeat(10000) } }, { id: 'two', input: {} }], estimatedCost: 2, expiresAt: new Date() })));
+    const pageProjects = await projects.find({ ownerId: 'owner', archived: false }).sort({ updatedAt: -1 }).limit(24).lean();
+    const expected = await Promise.all(pageProjects.map(p => service.view(p)));
+    const projectFind = jest.spyOn(projects, 'find'), candidateFind = jest.spyOn(candidates, 'find'), quoteFind = jest.spyOn(quotes, 'find'), quoteAggregate = jest.spyOn(quotes, 'aggregate');
+    try {
+      const result = await service.list('owner');
+      expect(result).toEqual({ items: expected, total: 26, page: 1, pageSize: 24 });
+      expect(result.items[0]).toMatchObject({ id: 'library-25', budget: { used: 2.5, reserved: 1.25 }, pendingRequests: [{ id: 'pending', kind: 'voice', count: 2 }] });
+      expect(result.items[0].candidates.map(c => c.id)).toEqual(['old-image', 'failed-voice']);
+      expect(result.items[0].candidates[0].stale).toBe(true);
+      expect(projectFind).toHaveBeenCalledTimes(1); expect(candidateFind).toHaveBeenCalledTimes(1);
+      expect(quoteFind).not.toHaveBeenCalled(); expect(quoteAggregate).toHaveBeenCalledTimes(1);
+      expect(candidateFind).toHaveBeenCalledWith({ ownerId: 'owner', projectId: { $in: pageProjects.map(p => p.id) } });
+      expect(tasks.getTask).not.toHaveBeenCalled();
+    } finally { projectFind.mockRestore(); candidateFind.mockRestore(); quoteFind.mockRestore(); quoteAggregate.mockRestore(); }
+    const second = await service.list('owner', 2);
+    expect(second.items.map(p => p.id)).toEqual(['library-1', 'library-0']); expect(second.total).toBe(26);
+    expect(second.items[1].candidates.map(c => c.id)).toEqual(['off-page']);
+    expect((await service.list('owner', 1, true)).items.map(p => p.id)).toEqual(['library-26']);
+    expect((await service.list('owner', 1, false, '[1]')).items.map(p => p.id)).toEqual(['library-1']);
+  });
+  it('skips relation queries for an empty library page while retaining the total', async () => {
+    await project();
+    const candidateFind = jest.spyOn(candidates, 'find'), quoteAggregate = jest.spyOn(quotes, 'aggregate');
+    try {
+      expect(await service.list('owner', 2)).toEqual({ items: [], total: 1, page: 2, pageSize: 24 });
+      expect(candidateFind).not.toHaveBeenCalled(); expect(quoteAggregate).not.toHaveBeenCalled();
+    } finally { candidateFind.mockRestore(); quoteAggregate.mockRestore(); }
+  });
+  it('returns compact drama cards with the same progress, cover, budget and continuation link', async () => {
+    const plan = { ...emptyDramaPlan(), title: 'Large library project', story: '完整剧本'.repeat(20000), characters: [{ id: 'girl', name: '女孩', description: '短发' }],
+      shots: [{ id: 's', title: '开场', description: '海边', narration: '', duration: 5, characterIds: ['girl'], image: 'cover' }] };
+    await projects.create({ id: 'large-project', ownerId: 'owner', plan, revision: 3, budgetHolds: [{ quoteId: 'paid', amount: 12.5, settled: true }] });
+    await candidates.create([
+      { id: 'cover', ownerId: 'owner', projectId: 'large-project', kind: 'image', targetId: 's', source: 'upload', status: 'succeeded', url: 'https://media.example/cover.png' },
+      { id: 'script', ownerId: 'owner', projectId: 'large-project', kind: 'script', targetId: 'project', source: 'model', status: 'succeeded', text: '候选剧本'.repeat(20000) },
+      { id: 'working', ownerId: 'owner', projectId: 'large-project', kind: 'voice', targetId: 's', source: 'model', status: 'running' },
+    ]);
+    const full = await service.list('owner'), summary = await service.listSummaries('owner');
+    expect(summary).toEqual({ ...full, items: full.items.map(p => dramaLibraryEntry({ ...p, updatedAt: p.updatedAt?.toISOString(), history: undefined, stageTemplates: undefined })) });
+    expect(summary.items[0]).toMatchObject({ title: plan.title, shotCount: 1, coverUrl: 'https://media.example/cover.png', running: 1, budget: { used: 12.5, reserved: 0 }, resumeStep: 0 });
+    expect(JSON.stringify(summary)).not.toMatch(/完整剧本|候选剧本|inputFingerprint|candidates/);
+    expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(Buffer.byteLength(JSON.stringify(full)) / 100);
+    expect((await service.listSummaries('other')).items).toEqual([]);
+    expect((await service.listSummaries('owner', 1, false, 'no match')).items).toEqual([]);
+    expect((await service.list('owner')).items[0].plan.story).toBe(plan.story);
+  });
+  it('only lists models whose provider has an executable adapter, across media types', async () => {
+    await configs.create([
+      { model_id: 'cartesia/tts', model_type: 'tts', provider: 'cartesia' },
+      { model_id: 'unknown-image', model_type: 'textToImage', provider: 'unknown' },
+      { model_id: 'supported-tts', model_type: 'tts', provider: 'test' },
+      { model_id: 'disabled-tts', model_type: 'tts', provider: 'test', disabled: true },
+    ].map(c => ({ ...c, model_name: c.model_id })));
+    expect((await service.catalog()).map(c => c.modelId).sort()).toEqual(['image-model', 'supported-tts']);
+  });
+  it('hides a registered but disabled provider and rejects its quotes before creating tasks', async () => {
+    providers.register({ providerName: 'minimax' } as any);
+    const cfg = await configs.create({ model_id: 'minimax/legacy/tts', model_name: '旧 MiniMax', model_type: 'tts', provider: 'minimax', params: { text: { type: 'string', required: true } }, unit_price_map: { default: { unit_credit: 0.001 } } });
+    providerConfig.getResolved.mockImplementation(async name => ({ enabled: name !== 'minimax' }));
+    const p = await service.create('owner', { ...emptyDramaPlan(), story: '一封信', storyConfirmed: true, castConfirmed: true,
+      characters: [{ id: 'girl', name: '小雨', description: '短发' }], shots: [{ id: 's', title: '来信', description: '拿起信', narration: '你好', duration: 5, characterIds: ['girl'] }] });
+    expect((await service.catalog()).some(m => m.provider === 'minimax')).toBe(false);
+    await expect(service.quote('owner', p.id, 'voice', ['s'], String(cfg._id))).rejects.toThrow('供应商已停用或未配置');
+    expect(await quotes.countDocuments()).toBe(0); expect(tasks.createTask).not.toHaveBeenCalled(); expect(keys.ensureExecutionBillingKey).not.toHaveBeenCalled();
+  });
+  it('rechecks provider enablement between an estimate and confirmation', async () => {
+    const p = await project(), q = await service.quote('owner', p.id, 'character', ['girl']);
+    providerConfig.getResolved.mockResolvedValue({ enabled: false });
+    await expect(service.confirm('owner', p.id, q.id)).rejects.toThrow('供应商已停用或未配置');
+    expect(await candidates.countDocuments()).toBe(0); expect(keys.ensureExecutionBillingKey).not.toHaveBeenCalled(); expect(tasks.createTask).not.toHaveBeenCalled();
+    expect((await projects.findOne({ id: p.id }).lean())?.budgetHolds).toHaveLength(0);
+  });
+  it('prefers MaaS HD for new narration, charges Unicode characters and reads its audio_url result', async () => {
+    const contract = require('../common/fixtures/minimax-speech28-hd-maas.contract.json');
+    const cfg = await configs.create({ ...contract, disabled: false, unit_price_map: { default: { unit_credit: 0.002, sale_unit_price: 0.00002, cost_unit_price: 0.00001 } } });
+    await configs.create({ model_id: 'other/tts', model_name: '其他配音', model_type: 'tts', provider: 'akool-maas', sort: -10,
+      params: { text: { type: 'string', required: true } }, unit_price_map: { default: { unit_credit: 1 } } });
+    const p = await service.create('owner', { ...emptyDramaPlan(), story: '一封信', storyConfirmed: true, castConfirmed: true,
+      characters: [{ id: 'girl', name: '小雨', description: '短发' }], shots: [{ id: 's', title: '来信', description: '拿起信', narration: '你好🌧', duration: 5, characterIds: ['girl'] }], production: { provider: 'akool-maas', models: {} } });
+    const q = await service.quote('owner', p.id, 'voice', ['s']);
+    expect(q).toMatchObject({ modelName: contract.model_name, provider: 'akool-maas', estimatedCost: 0.006 });
+    await service.confirm('owner', p.id, q.id);
+    expect(tasks.createTask.mock.calls[0][1]).toMatchObject({ model: contract.model_id, options: { configId: String(cfg._id), featureType: 'tts' },
+      input: { text: '你好🌧', model: contract.model_id, voice_id: 'English_expressive_narrator', vol: 1, pitch: 0, language_boost: 'auto', format: 'mp3' } });
+    tasks.getTask.mockResolvedValue({ status: 'SUCCESS', result: { audio_url: 'https://media.example/voice.mp3' }, billing: { status: 'settled', actualCost: 0.006 } });
+    const result = await service.get('owner', p.id);
+    expect(result.candidates[0]).toMatchObject({ kind: 'voice', status: 'succeeded', url: 'https://media.example/voice.mp3' });
+    expect(result.budget.used).toBe(0.006);
+    const templates = await service.templates(); expect(templates[0].missing).not.toContain('tts');
+    const fresh = await service.fromTemplate('owner', templates[0].id);
+    expect(fresh.plan.production).toMatchObject({ models: { voice: String(cfg._id) }, providers: { voice: 'akool-maas' } });
+  });
+  it('rejects unsupported explicit or saved voice models before quoting, and skips them for automatic selection', async () => {
+    const unsupported = await configs.create({ model_id: 'cartesia/tts', model_name: 'Cartesia', model_type: 'tts', provider: 'cartesia', sort: -10,
+      unit_price_map: { default: { unit_credit: 1 } }, params: { text: { type: 'string', required: true } } });
+    const supported = await configs.create({ model_id: 'supported-tts', model_name: 'supported-tts', model_type: 'tts', provider: 'test', sort: 10,
+      unit_price_map: { default: { unit_credit: 1 } }, params: { text: { type: 'string', required: true } } });
+    const p = await service.create('owner', { ...emptyDramaPlan(), story: '一封信', storyConfirmed: true, castConfirmed: true,
+      characters: [{ id: 'girl', name: '小雨', description: '短发风衣' }],
+      shots: [{ id: 's', title: '收到信', description: '拿起信', narration: '你好', duration: 5, characterIds: [] }] });
+    await expect(service.quote('owner', p.id, 'voice', ['s'], String(unsupported._id))).rejects.toThrow('供应商尚未接入');
+    expect(await quotes.countDocuments()).toBe(0);
+    const auto = await service.quote('owner', p.id, 'voice', ['s']);
+    expect(auto).toMatchObject({ modelName: 'supported-tts', provider: 'test' });
+    expect((await quotes.findOne({ id: auto.id }).lean())?.model.id).toBe(String(supported._id));
+    await service.update('owner', p.id, p.revision, { ...p.plan, production: { provider: 'cartesia', models: { voice: String(unsupported._id) } } });
+    await expect(service.quote('owner', p.id, 'voice', ['s'])).rejects.toThrow('供应商尚未接入');
+    expect(keys.ensureExecutionBillingKey).not.toHaveBeenCalled(); expect(tasks.createTask).not.toHaveBeenCalled();
+    expect(await candidates.countDocuments()).toBe(0);
+  });
+  it('rechecks old quotes before provisioning billing or recording candidates when an adapter is unavailable', async () => {
+    const p = await project(), q = await service.quote('owner', p.id, 'character', ['girl']);
+    const check = jest.spyOn(providers, 'hasAdapter').mockReturnValue(false);
+    try { await expect(service.confirm('owner', p.id, q.id)).rejects.toThrow('供应商尚未接入'); }
+    finally { check.mockRestore(); }
+    expect(keys.ensureExecutionBillingKey).not.toHaveBeenCalled(); expect(tasks.createTask).not.toHaveBeenCalled();
+    expect(await candidates.countDocuments()).toBe(0);
+    expect((await projects.findOne({ id: p.id }).lean())?.budgetHolds).toHaveLength(0);
+    expect((await quotes.findOne({ id: q.id }).lean())?.status).toBe('quoted');
+  });
+  it('explains legacy unsupported-provider candidates without changing their saved status', async () => {
+    const p = await project();
+    await candidates.create({ id: 'legacy-voice', ownerId: 'owner', projectId: p.id, kind: 'voice', targetId: 's', source: 'model', status: 'failed', error: 'Unsupported provider from model_configs: "cartesia" (model: cartesia/tts)' });
+    const result = await service.get('owner', p.id);
+    expect(result.candidates[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('请更换可用模型') });
+  });
   it('persists export source snapshots and exposes only the current owner’s versions',async()=>{
     const p=await project(),renderSource={revision:p.revision,manifest:renderManifest(p.plan)};
     await candidates.create({id:'export-snapshot',ownerId:'owner',projectId:p.id,kind:'export',targetId:'project',source:'render',status:'succeeded',url:'https://media.example/film.mp4',renderSource});
@@ -113,11 +304,42 @@ describe('Short drama persistence and authorized generation', () => {
     const q2 = await service.quote('owner', p.id, 'character', ['girl']); await quotes.updateOne({ id: q2.id }, { $set: { expiresAt: new Date(0) } }); await expect(service.confirm('owner', p.id, q2.id)).rejects.toThrow('报价已过期');
     expect(tasks.createTask).not.toHaveBeenCalled();
   });
+  async function narrationProject() {
+    const cfg = await configs.create({ model_id: 'independent-tts', model_type: 'tts', model_name: '镜头配音', provider: 'akool-maas', revision: 1,
+      unit_price_map: { default: { unit_credit: 0.0001 } }, pricing: { usage_type: 'count', usage_param: 'text', usage_measure: 'characters' },
+      params: { text: { type: 'string', required: true }, voice_id: { type: 'string', required: true, default: 'narrator' } } });
+    return service.create('owner', { ...emptyDramaPlan(), story: '石猴出世', storyConfirmed: true, castConfirmed: true,
+      characters: [{ id: 'monkey', name: '石猴', description: '石猴' }],
+      production: { provider: 'akool-maas', models: { voice: String(cfg._id) }, voiceParameters: { voice_id: 'narrator' } },
+      shots: ['first', 'second'].map(id => ({ id, title: id, description: '石猴', narration: id === 'first' ? '石猴出世' : '石猴落地', duration: 5, characterIds: ['monkey'] })) });
+  }
+  it('keeps a voice quote valid when another shot is edited, and acknowledges it without querying unrelated tasks', async () => {
+    const p = await narrationProject(), quote = await service.quote('owner', p.id, 'voice', ['first']);
+    await service.update('owner', p.id, p.revision, { ...p.plan, shots: p.plan.shots.map(s => s.id === 'second' ? { ...s, narration: '新的落地旁白' } : s) });
+    await candidates.create({ id: 'other-shot', ownerId: 'owner', projectId: p.id, kind: 'video', targetId: 'second', source: 'model', status: 'running', taskId: 'slow-unrelated-task', billingKey: 'private-billing-key' });
+    const started = await service.confirm('owner', p.id, quote.id);
+    expect(started.candidates.find(c => c.kind === 'voice')).toMatchObject({ targetId: 'first', status: 'running' });
+    expect(tasks.createTask.mock.calls[0][1].input.text).toBe('石猴出世');
+    expect(tasks.getTask).not.toHaveBeenCalled();
+    await service.confirm('owner', p.id, quote.id);
+    expect(tasks.createTask).toHaveBeenCalledTimes(1); expect(tasks.getTask).not.toHaveBeenCalled();
+  });
+  it.each(['narration', 'voice', 'approval', 'removed', 'expired'] as const)('rejects a cached narration quote after its own %s changes', async change => {
+    const p = await narrationProject(), quote = await service.quote('owner', p.id, 'voice', ['first']);
+    if (change === 'expired') await quotes.updateOne({ id: quote.id }, { $set: { expiresAt: new Date(0) } });
+    else await service.update('owner', p.id, p.revision, { ...p.plan,
+      ...(change === 'approval' ? { castConfirmed: false } : {}),
+      ...(change === 'voice' ? { production: { ...p.plan.production, voiceParameters: { voice_id: 'another-voice' } } } : {}),
+      shots: change === 'removed' ? p.plan.shots.filter(s => s.id !== 'first') : p.plan.shots.map(s => change === 'narration' && s.id === 'first' ? { ...s, narration: '修改本镜头旁白' } : s),
+    });
+    await expect(service.confirm('owner', p.id, quote.id)).rejects.toThrow(change === 'approval' ? '先确认角色与场景设定' : '报价已过期或作品已修改');
+    expect(tasks.createTask).not.toHaveBeenCalled(); expect(keys.ensureExecutionBillingKey).not.toHaveBeenCalled();
+  });
   it('checks a shared OpenAPI voice once per batch and fails closed without caching failures across quotes', async () => {
     const cfg = await configs.create({ model_id: 'batch-tts', model_type: 'tts', provider: 'akool-openapi', model_name: '批量配音', revision: 1,
       unit_price_map: { default: { unit_credit: 0.01 } }, pricing: { usage_type: 'count', usage_param: 'text', usage_measure: 'characters' }, params: { text: { type: 'string', required: true }, voice_id: { type: 'string', required: true }, voice_model_name: { type: 'string', default: 'Akool Multilingual 3', hide: true } } });
     const voice = { validateVoice: jest.fn().mockRejectedValue(new Error('音色服务暂时不可用')) };
-    const mixed = new ShortDramaService(projects as any, candidates as any, quotes as any, configs as any, assets as any, keys as any, tasks as any, policy as any, undefined, voice as any);
+    const mixed = new ShortDramaService(projects as any, candidates as any, quotes as any, configs as any, assets as any, keys as any, tasks as any, policy as any, providers, providerConfig as any, undefined, voice as any);
     const p = await mixed.create('owner', { ...emptyDramaPlan(), story: '一封信', storyConfirmed: true, castConfirmed: true,
       characters: [{ id: 'girl', name: '小雨', description: '风衣' }], shots: Array.from({ length: 6 }, (_, i) => ({ id: String(i), title: '', description: '拿起信', narration: '你好', duration: 5, characterIds: ['girl'] })),
       production: { provider: 'akool-openapi', models: { voice: String(cfg._id) }, voiceParameters: { voice_id: 'official-reference' } } });
@@ -154,7 +376,7 @@ describe('Short drama persistence and authorized generation', () => {
       unit_price_map: { default: { unit_credit: 0.01 } }, pricing: { usage_type: 'count', usage_param: 'text', usage_measure: 'characters' },
       params: { text: { type: 'string', required: true }, voice_id: { type: 'string', required: true }, voice_model_name: { type: 'string', required: true, default: 'Akool Multilingual 3', enum: ['Akool Multilingual 3'], hide: true } } });
     const voice = { validateVoice: jest.fn().mockResolvedValue({}), voices: jest.fn().mockResolvedValue({ items: [{ name: '官方音色' }], page: 1, hasMore: false }) };
-    const mixed = new ShortDramaService(projects as any, candidates as any, quotes as any, configs as any, assets as any, keys as any, tasks as any, policy as any, undefined, voice as any);
+    const mixed = new ShortDramaService(projects as any, candidates as any, quotes as any, configs as any, assets as any, keys as any, tasks as any, policy as any, providers, providerConfig as any, undefined, voice as any);
     const p = await mixed.create('owner', { ...emptyDramaPlan(), story: '小雨收到信', storyConfirmed: true, castConfirmed: true,
       characters: [{ id: 'girl', name: '小雨', description: '短发' }], shots: [{ id: 's', title: '信', description: '拿起信', narration: '你😀好！', duration: 5, characterIds: ['girl'] }],
       production: { provider: 'akool-maas', providers: { voice: 'akool-openapi' }, models: { voice: String(cfg._id) }, voiceParameters: { voice_id: 'fixture-reference' } } });
@@ -189,38 +411,38 @@ describe('Short drama persistence and authorized generation', () => {
     tasks.getTask.mockResolvedValue({ status: 'SUCCESS', result: { choices: [{ message: { content: text }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 } }, billing: { status: 'settled', actualCost: 0.15 } });
     const completed = await service.get('owner', p.id);
     expect(completed.candidates[0]).toMatchObject({ kind: 'script', status: 'succeeded', text });
-    expect(completed.budget).toEqual({ limit: 100, used: 0.15, reserved: 0, remaining: 99.85 });
+    expect(completed.budget).toEqual({ used: 0.15, reserved: 0 });
     expect(completed.plan.shots).toHaveLength(0); // Requires the user's review and adoption.
   });
-  it('records actual spend above the estimate and blocks further submissions after the project budget is exhausted', async () => {
+  it('records actual spend above the estimate and ignores an exhausted historical project limit', async () => {
     const p = await project();
-    await service.setBudget('owner', p.id, 0, 2);
+    await projects.updateOne({ id: p.id }, { $set: { budgetLimit: 0 } });
     const q = await service.quote('owner', p.id, 'character', ['girl']);
     await service.confirm('owner', p.id, q.id);
     tasks.getTask.mockResolvedValue({ status: 'SUCCESS', result: ['https://media.example/girl.jpg'], billing: { status: 'settled', actualCost: 3 } });
     const completed = await service.get('owner', p.id);
-    expect(completed.budget).toEqual({ limit: 2, used: 3, reserved: 0, remaining: 0 });
+    expect(completed.budget).toEqual({ used: 3, reserved: 0 });
     const next = await service.quote('owner', p.id, 'character', ['girl']);
-    await expect(service.confirm('owner', p.id, next.id)).rejects.toThrow('项目剩余预算不足');
-    expect(tasks.createTask).toHaveBeenCalledTimes(1);
+    await service.confirm('owner', p.id, next.id);
+    expect(tasks.createTask).toHaveBeenCalledTimes(2);
   });
-  it('atomically admits one of two batches against a shared project budget and resumes without reserving twice', async () => {
-    const p = await project(); await service.setBudget('owner', p.id, 0, 2);
+  it('allows independent concurrent batches with zero historical budget and records each request only once', async () => {
+    const p = await project(); await projects.updateOne({ id: p.id }, { $set: { budgetLimit: 0 } });
     const a = await service.quote('owner', p.id, 'character', ['girl']);
     const b = await service.quote('owner', p.id, 'character', ['girl']);
     const result = await Promise.allSettled([service.confirm('owner', p.id, a.id), service.confirm('owner', p.id, b.id)]);
-    expect(result.filter(r => r.status === 'fulfilled')).toHaveLength(1);
-    expect(tasks.createTask).toHaveBeenCalledTimes(1);
+    expect(result.filter(r => r.status === 'fulfilled')).toHaveLength(2);
+    expect(tasks.createTask).toHaveBeenCalledTimes(2);
     expect(tasks.createTask.mock.calls[0][3]).toEqual({ reserveEstimate: true });
     const held = await service.get('owner', p.id);
-    expect(held.budget).toEqual({ limit: 2, used: 0, reserved: 2, remaining: 0 });
-    const winner = result[0].status === 'fulfilled' ? a : b;
-    await service.confirm('owner', p.id, winner.id);
-    expect(tasks.createTask).toHaveBeenCalledTimes(1);
-    await expect(service.setBudget('owner', p.id, 1, 1)).rejects.toThrow('预算');
+    expect(held.budget).toEqual({ used: 0, reserved: 4 });
+    await service.confirm('owner', p.id, a.id);
+    await service.confirm('owner', p.id, b.id);
+    expect(tasks.createTask).toHaveBeenCalledTimes(2);
+    expect((await projects.findOne({ id: p.id }).lean())?.budgetHolds).toHaveLength(2);
     tasks.getTask.mockResolvedValue({ status: 'FAILED', billing: { status: 'refunded', actualCost: 0 } });
     const refunded = await service.get('owner', p.id);
-    expect(refunded.budget).toEqual({ limit: 2, used: 0, reserved: 0, remaining: 2 });
+    expect(refunded.budget).toEqual({ used: 0, reserved: 0 });
   });
   it('persists a chosen provider, refuses a silent fallback and retains readable work when generation is paused', async () => {
     const p = await project();
@@ -296,7 +518,7 @@ describe('Short drama persistence and authorized generation', () => {
   it('archives each result once and retains its source when archiving fails', async () => {
     const p = await project();
     const storage = { upload: jest.fn().mockImplementation((ownerId, file, source) => assets.create({ id: 'owned-asset', ownerId, name: file.originalname, kind: 'video', mimeType: file.mimetype, url: 'https://owned.invalid/archived.mp4', source })) };
-    const archiver = new ShortDramaService(projects as any, candidates as any, quotes as any, configs as any, assets as any, keys as any, tasks as any, policy as any, storage as any);
+    const archiver = new ShortDramaService(projects as any, candidates as any, quotes as any, configs as any, assets as any, keys as any, tasks as any, policy as any, providers, providerConfig as any, storage as any);
     const download = jest.spyOn(require('./drama-render.service'), 'downloadDramaMedia').mockResolvedValue(Buffer.from('0000ftypisom'));
     try {
       await candidates.create({ id: 'source-video', ownerId: 'owner', projectId: p.id, kind: 'video', targetId: 's', source: 'model', status: 'succeeded', url: 'https://provider.invalid/source.mp4' });

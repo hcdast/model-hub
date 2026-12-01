@@ -1,4 +1,5 @@
 import type { DramaCandidate, DramaKind, DramaPlan } from './drama.types';
+import { roleVoice } from './drama-direction';
 
 /** Batch only missing narration; choosing finished audio remains an explicit user action. */
 export function voiceBatchTargets(plan: DramaPlan, candidates: DramaCandidate[]) {
@@ -11,7 +12,8 @@ export function voiceBatchTargets(plan: DramaPlan, candidates: DramaCandidate[])
     if (completed.length === 1) ready[shot.id] = completed[0].id;
     if (!completed.length) missing.push(shot.id);
   }
-  return { missing: missing.slice(0, 12), ready };
+  const modelFor = (id: string) => roleVoice(plan,id)?.configId || plan.production?.models?.voice || 'default';
+  return { missing: missing.filter(id => modelFor(id) === modelFor(missing[0])).slice(0, 12), ready };
 }
 
 export const DRAMA_KINDS: DramaKind[] = ['script', 'character', 'scene', 'image', 'video', 'voice', 'music'];
@@ -79,6 +81,5 @@ export function applyFrameInput(input: Record<string, any>, params: Record<strin
 export function budgetSummary(project: any) {
   const holds: Array<{ amount: number; settled: boolean }> = project.budgetHolds || [];
   const sum = (settled: boolean) => Math.round(holds.filter(h => h.settled === settled).reduce((n, h) => n + h.amount, 0) * 1e6) / 1e6;
-  const used = sum(true), reserved = sum(false), limit = project.budgetLimit ?? 0;
-  return { limit, used, reserved, remaining: Math.max(0, Math.round((limit - used - reserved) * 1e6) / 1e6) };
+  return { used: sum(true), reserved: sum(false) };
 }

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { message } from 'antd';
-import { dramaApi } from '../services/drama-api';
+import { dramaTemplateCatalogApi } from '../services/drama-template-api';
+import { DEFAULT_STUDIO_SETTINGS } from '../../../src/drama-studio/studio.types';
 import { getApiErrorMessage, useAuthStore } from '../store/auth-store';
 import { useProtectedNavigate } from './useProtectedNavigate';
 import { useI18n } from '../i18n';
@@ -20,10 +21,12 @@ export function useDramaTemplateCopy() {
     if (pending.current) return;
     pending.current = true; setCopyingId(id);
     try {
-      const project = await dramaApi.fromTemplate(id);
+      const template = await dramaTemplateCatalogApi.detail(id);
       if (!mounted.current || !useAuthStore.getState().isAuthenticated) return;
-      message.success(t('Project created. Review your story before generating.'));
-      navigate(`/short-dramas/${encodeURIComponent(project.id)}`);
+      const script = [`第1集 ${template.name}`, `人物：${template.characters.map(c => `${c.name}（${c.description}）`).join('、')}`, ...template.shots.flatMap(s => [s.description, ...(s.narration ? [`旁白：${s.narration}`] : [])])].join('\n');
+      sessionStorage.setItem('studio-home-draft', JSON.stringify({ script, idea: '', title: template.name, config: { ...DEFAULT_STUDIO_SETTINGS, ratio: ['9:16', '16:9', '1:1'].includes(template.ratio) ? template.ratio : '9:16' }, mode: 'import' }));
+      message.success('模板已带入创作首页，请核对剧本并解析制作清单');
+      navigate('/create');
     } catch (error) {
       if (mounted.current) message.error(getApiErrorMessage(error, t('Unable to create project. Please try again.')));
     } finally { pending.current = false; if (mounted.current) setCopyingId(null); }

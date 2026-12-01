@@ -8,7 +8,8 @@ export class ShortDramaProject {
   @Prop({ required: true, index: true }) ownerId!: string;
   @Prop({ default: 0 }) revision!: number;
   @Prop({ type: Object, required: true }) plan!: DramaPlan;
-  @Prop({ default: 100 }) budgetLimit!: number;
+  // Historical limits are retained on disk but no longer restrict generation.
+  @Prop() budgetLimit?: number;
   @Prop({ type: Array, default: [] }) budgetHolds!: Array<{ quoteId: string; amount: number; settled: boolean }>;
   @Prop({ default: false }) archived!: boolean;
   @Prop({ type: Object }) templateSource?: { id: string; version: number };
@@ -23,6 +24,8 @@ ShortDramaProjectSchema.index({ 'templateSource.id': 1, ownerId: 1 });
 
 @Schema({ timestamps: true, collection: 'short_drama_candidates' })
 export class ShortDramaCandidate {
+  @Prop() purpose?: 'turnaround';
+  @Prop() episodeId?: string;
   @Prop({ type: Object }) renderSource?: import('./drama-version').DramaRenderSource;
   @Prop({ required: true, unique: true }) id!: string;
   @Prop({ required: true }) ownerId!: string;
@@ -60,6 +63,8 @@ ShortDramaCandidateSchema.index({ ownerId: 1, completedAt: -1 });
 
 @Schema({ timestamps: true, collection: 'short_drama_quotes' })
 export class ShortDramaQuote {
+  @Prop() purpose?: 'turnaround';
+  @Prop() episodeId?: string;
   @Prop({ required: true, unique: true }) id!: string;
   @Prop({ required: true }) ownerId!: string;
   @Prop({ required: true }) projectId!: string;

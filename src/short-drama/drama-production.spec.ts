@@ -29,7 +29,7 @@ describe('Short drama production settings', () => {
     expect(() => normalizeDramaPlan({ ...p, frame: { ...p.frame, voiceVolume: 999 } })).toThrow('音量');
   });
   it('separates settled spend, reserved credits and remaining authorization', () => {
-    expect(budgetSummary({ budgetLimit: 100, budgetHolds: [{ quoteId: 'a', amount: 17, settled: true }, { quoteId: 'b', amount: 15, settled: false }] })).toEqual({ limit: 100, used: 17, reserved: 15, remaining: 68 });
+    expect(budgetSummary({ budgetLimit: 0, budgetHolds: [{ quoteId: 'a', amount: 17, settled: true }, { quoteId: 'b', amount: 15, settled: false }] })).toEqual({ used: 17, reserved: 15 });
   });
   it('persists bounded voice preferences and rejects nested or oversized payloads', () => {
     const p = { ...emptyDramaPlan(), production: { provider:'akool-maas', models:{}, voiceParameters:{voice:'warm',speed:1.1} } };

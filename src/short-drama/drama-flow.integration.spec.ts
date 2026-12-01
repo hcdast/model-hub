@@ -15,6 +15,7 @@ import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 import { ShortDramaController } from './drama.controller';
 import { ShortDramaService } from './drama.service';
+import { ProviderRegistry } from '../provider/provider.registry';
 import { ShortDramaRenderService } from './drama-render.service';
 import { ShortDramaProject, ShortDramaProjectSchema, ShortDramaCandidate, ShortDramaCandidateSchema, ShortDramaQuote, ShortDramaQuoteSchema } from './drama.schema';
 import { ModelConfig, ModelConfigSchema } from '../database/schemas/model-config.schema';
@@ -100,7 +101,8 @@ acceptance('Short drama five-stage local acceptance (no paid providers)', () => 
     getSpy = jest.spyOn(require('http'), 'get').mockImplementation(fixtureGet);
     httpsSpy = jest.spyOn(require('https'), 'get').mockImplementation(fixtureGet);
     queue = new Bull('render', { prefix: 'drama-acceptance-' + randomUUID(), redis: { host: '127.0.0.1', port: Number(process.env.DRAMA_TEST_REDIS_PORT || 6379), maxRetriesPerRequest: 1 } });
-    service = new ShortDramaService(projects as any, candidates as any, quotes as any, configs as any, assets as any, keys as any, tasks as any, { assertNodesAllowed: async () => {} } as any);
+    const providers = new ProviderRegistry(); providers.register({ providerName: 'test' } as any);
+    service = new ShortDramaService(projects as any, candidates as any, quotes as any, configs as any, assets as any, keys as any, tasks as any, { assertNodesAllowed: async () => {} } as any, providers, { getResolved: async () => ({ enabled: true }) } as any);
     render = new ShortDramaRenderService(projects as any, candidates as any, queue as any, { upload: async (ownerId: string, file: any) => {
       const id = randomUUID(), url = 'https://acceptance.invalid/export-' + id + '.mp4'; uploads.set(url, file.buffer);
       return assets.create({ id, ownerId, name: file.originalname, kind: 'video', mimeType: file.mimetype, url, source: 'upload', size: file.buffer.length });

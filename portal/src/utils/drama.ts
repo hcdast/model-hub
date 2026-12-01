@@ -1,5 +1,6 @@
 import { emptyDramaPlan, type DramaPlan, type DramaCandidate, type DramaKind } from '../../../src/short-drama/drama.types';
 export { emptyDramaPlan, DRAMA_STEPS, DRAMA_STYLES } from '../../../src/short-drama/drama.types';
+export { DRAMA_STYLE_GROUPS, dramaStyleDefinition } from '../../../src/short-drama/drama-styles';
 export const dramaId = () => crypto.randomUUID();
 export const exampleDescriptions = ['小雨在窗边坐下，服务员递来一封没有署名的信。', '信封里是一张旧照片，照片上的女孩正是她自己。', '她翻过照片，背面的日期竟然是明天。', '窗外，一个熟悉的身影停在街角。', '陈先生走近，像是等了这场相遇很久。', '他放下第二杯咖啡，轻轻推到她面前。', '陈先生取出一封泛黄的信，递给小雨。', '照片背面的字迹，与信上的字迹完全相同。', '雨渐渐停了，阳光照进安静的咖啡馆。', '小雨收好照片，推开咖啡馆的门。', '街角的人转过身，露出久违的笑容。', '她终于明白，有些相遇从来没有迟到。'];
 export const exampleTitles = ['意外的信封', '照片中的自己', '明天的日期', '窗外的身影', '熟悉的来客', '桌上的第二杯咖啡', '一封未寄出的信', '照片上的约定', '雨停的街角', '走出咖啡馆', '迟到十年的相遇', '故事才刚刚开始'];
@@ -40,11 +41,16 @@ export function scriptToPlan(text: string, original: DramaPlan): DramaPlan {
     if (!Number.isInteger(duration) || duration < 2 || duration > 15) throw new Error('镜头 '+(i+1)+'时长需要为 2–15 秒整数');
     if (s.characters !== undefined && (!Array.isArray(s.characters) || s.characters.some((name: unknown) => !characters.some(c => c.name === name)))) throw new Error('镜头 '+(i+1)+'引用了未定义的角色');
     if (s.scene !== undefined && s.scene !== '' && !scenes.some(c => c.name === s.scene)) throw new Error('镜头 '+(i+1)+'引用了未定义的场景');
-    return { id:dramaId(),title:string(s.title,100,'镜头标题','镜头 '+(i+1)),description,narration:string(s.narration,2000,'旁白'),duration,characterIds:characters.filter(c => s.characters?.includes(c.name)).map(c=>c.id),sceneId:scenes.find(c=>c.name === s.scene)?.id };
+    const characterIds = characters.filter(c => s.characters?.includes(c.name)).map(c=>c.id);
+    const speaker = string(s.speaker,60,'说话角色');
+    const speakerId = characters.find(c=>c.name===speaker)?.id;
+    if (speaker && (!speakerId || !characterIds.includes(speakerId))) throw new Error('镜头 '+(i+1)+'说话角色必须出现在关联角色中');
+    return { id:dramaId(),title:string(s.title,100,'镜头标题','镜头 '+(i+1)),description,narration:string(s.narration,2000,'台词或旁白'),duration,characterIds,sceneId:scenes.find(c=>c.name === s.scene)?.id,
+      shotSize:string(s.shotSize,1000,'景别'),cameraAngle:string(s.cameraAngle,1000,'视角'),cameraMovement:string(s.cameraMovement,1000,'运镜'),soundEffects:string(s.soundEffects,1000,'音效'),...(speakerId ? {speakerId} : {}) };
   });
   if (shots.reduce((sum: number,s: {duration:number})=>sum+s.duration,0)>180) throw new Error('生成剧本超过 180 秒，请减少镜头或调整时长。');
   const settings = { ...original.settings }; delete settings.music;
-  return { ...original,title:string(data.title,100,'标题',original.title),story:string(data.story,12000,'故事',original.story),characters,scenes,shots,settings,
+  return { ...original,title:string(data.title,100,'标题',original.title),story:string(data.story,12000,'故事',original.story),styleDescription:string(data.styleDescription,3000,'统一风格描述',original.styleDescription),characters,scenes,shots,settings,
     storyConfirmed:false,castConfirmed:false,storyboardConfirmed:false,step:0 };
 }
 

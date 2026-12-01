@@ -31,6 +31,9 @@ describe('Short drama product contracts', () => {
   it('reads genuine text/media outputs without interpreting task metadata as output', () => {
     expect(readDramaOutput({ taskId: 'foo', result: { output: ['https://media.example/clip.mp4'] } }, 'video')).toEqual({ url: 'https://media.example/clip.mp4' });
     expect(readDramaOutput({ videos: ['https://media.example/maas.mp4'] }, 'video')).toEqual({ url: 'https://media.example/maas.mp4' });
+    expect(readDramaOutput({ output: { audio_url: 'https://media.example/voice.mp3' } }, 'audio')).toEqual({ url: 'https://media.example/voice.mp3' });
+    expect(readDramaOutput({ audios: ['https://media.example/turbo.mp3'] }, 'audio')).toEqual({ url: 'https://media.example/turbo.mp3' });
+    expect(readDramaOutput({ audio_url: 'https://media.example/voice.mp3' }, 'image')).toEqual({ url: undefined });
     expect(readDramaOutput({ choices: [{ message: { content: '{"title":"照片"}' } }] }, 'text')).toEqual({ text: '{"title":"照片"}' });
     const long = JSON.stringify({ story: '字'.repeat(17000) });
     expect(readDramaOutput({ choices: [{ message: { content: long } }, { message: { content: 'second' } }] }, 'text')).toEqual({ text: long });

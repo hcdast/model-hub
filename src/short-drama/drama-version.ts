@@ -5,6 +5,7 @@ import { dramaSrt } from './drama-timing';
 export function renderManifest(plan: DramaPlan) {
   return {
     schema: 1 as const,
+    ...(plan.episodeId ? { episodeId: plan.episodeId } : {}),
     shots: plan.shots.map(s => ({ id: s.id, video: s.video || '', voice: s.voice || '', duration: s.duration, trimStart: s.trimStart || 0 })),
     picture: { ratio: plan.frame?.ratio || '9:16', fit: plan.frame?.fit || 'contain', resolution: plan.settings.resolution },
     captions: { enabled: plan.settings.subtitles, style: plan.settings.subtitles ? plan.settings.subtitleStyle : '', srt: plan.settings.subtitles ? dramaSrt(plan) : '' },
@@ -24,7 +25,7 @@ export function renderDifferences(plan: DramaPlan, source?: DramaRenderSource): 
   return changed;
 }
 export function exportVersionState(plan: DramaPlan, candidates: DramaCandidate[]) {
-  const exports = candidates.filter(c => c.kind === 'export' && c.status === 'succeeded' && c.url);
+  const exports = candidates.filter(c => c.kind === 'export' && c.status === 'succeeded' && c.url && (c.renderSource?.manifest.episodeId || 'episode-1') === (plan.episodeId || 'episode-1'));
   const matched = [...exports].reverse().find(c => renderDifferences(plan, c.renderSource)?.length === 0);
   const latest = exports[exports.length - 1];
   return { exports, matched, latest, status: matched ? 'current' as const : !latest ? 'none' as const

@@ -17,6 +17,7 @@ import { WorkflowAsset, WorkflowAssetSchema } from '../database/schemas/workflow
 import { ModelConfig, ModelConfigSchema } from '../database/schemas/model-config.schema';
 import { ShortDramaProject, ShortDramaProjectSchema, ShortDramaCandidate, ShortDramaCandidateSchema, ShortDramaQuote, ShortDramaQuoteSchema } from '../short-drama/drama.schema';
 import { ShortDramaService } from '../short-drama/drama.service';
+import { ProviderRegistry } from '../provider/provider.registry';
 import { templatePlan } from '../short-drama/drama-templates';
 import { WorkflowService } from '../workflow/workflow.service';
 import { WorkflowExecutionService } from '../workflow/workflow-execution.service';
@@ -56,7 +57,8 @@ describe('Creation product loop with isolated database and no paid providers', (
     eventService = new CreationEventService(events, templates, submissions, projects, candidates, quotes);
     templateService = new WorkflowTemplateService(templates as any, undefined, configs as any);
     await Promise.all([submissions.init(), templates.init(), workflows.init(), candidates.init(), links.init()]);
-    dramas = new ShortDramaService(projects, candidates, quotes, configs, assets, {} as any, tasks as any, policy as any, undefined, undefined, submissions);
+    const providers = new ProviderRegistry(); providers.register({ providerName: 'fixture' } as any);
+    dramas = new ShortDramaService(projects, candidates, quotes, configs, assets, {} as any, tasks as any, policy as any, providers, { getResolved: async () => ({ enabled: true }) } as any, undefined, undefined, submissions);
     workflowService = new WorkflowService(workflows as any, new EventEmitter2(), policy as any);
     service = new CreationTemplateService(submissions, templates, workflowService, dramas);
     bridge = new DramaWorkflowService(links, runs, candidates, dramas, workflowService, templateService);

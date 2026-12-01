@@ -1,5 +1,10 @@
 import type { DramaCandidate, DramaKind, DramaPlan } from './drama.types';
 
+export const MAAS_DRAMA_VOICE_MODEL = 'minimax/speech-2.8-hd/text-to-speech';
+export function preferredDramaVoice<T extends { provider?: string; modelId: string }>(models: T[]): T | undefined {
+  return models.find(m => m.provider === 'akool-maas' && m.modelId === MAAS_DRAMA_VOICE_MODEL) || models[0];
+}
+
 export const imageInputNames = ['image', 'images', 'image_url', 'image_urls', 'reference_images', 'start_image'];
 /** The same model duration policy is used for preflight, billing and the UI. */
 export function generationDuration(desired: number, def: { enum?: unknown[]; min?: number; max?: number; type?: string }) {

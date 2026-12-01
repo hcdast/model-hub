@@ -1,8 +1,29 @@
 import type { DramaPlan } from './drama.types';
 
-export type ScriptAdoption = { mode: 'story'|'append'|'replace'; shots: string[] };
+export type ScriptAdoption = { mode: 'story'|'episode'|'append'|'replace'; shots: string[] };
 /** Appending never replaces existing roles, shot IDs or selected media. */
 export function adoptScript(original: DramaPlan, incoming: DramaPlan, choice: ScriptAdoption): {plan:DramaPlan;impact:string[]} {
+  if (choice.mode === 'episode') {
+    const characters = [...original.characters], scenes = [...original.scenes];
+    const remap = (source: DramaPlan['characters'], library: DramaPlan['characters'], sourceId: string) => {
+      const role = source.find(r => r.id === sourceId);
+      if (!role) throw new Error('镜头引用的角色或场景不存在');
+      const existing = library.find(r => r.name.trim() === role.name.trim());
+      if (existing) return existing.id;
+      if (library.length >= 8) throw new Error('全剧角色或场景库最多 8 个，请合并同一人物或删减无关角色');
+      library.push({ ...role }); return role.id;
+    };
+    incoming.characters.forEach(r => remap(incoming.characters, characters, r.id));
+    incoming.scenes.forEach(r => remap(incoming.scenes, scenes, r.id));
+    const shots = incoming.shots.map(s => ({ ...s,
+      characterIds: s.characterIds.map(id => remap(incoming.characters, characters, id)),
+      sceneId: s.sceneId ? remap(incoming.scenes, scenes, s.sceneId) : undefined,
+      speakerId: s.speakerId ? remap(incoming.characters, characters, s.speakerId) : undefined }));
+    return { plan: { ...original, story: incoming.story, characters, scenes, shots,
+      styleDescription: original.styleDescription || incoming.styleDescription,
+      storyConfirmed: true, castConfirmed: false, storyboardConfirmed: false, step: 1 },
+      impact: [`采用本集整理后的剧情和 ${shots.length} 个分镜，并自动整理关联角色和场景。`, '同名角色和场景复用全剧设定、参考图与音色；新增人物加入全剧角色库。', '本集原选片保留在候选历史中，其他集的剧情与分镜保留。'] };
+  }
   if (choice.mode === 'story') return { plan: { ...original, title: incoming.title, story: incoming.story,
     storyConfirmed: false, castConfirmed: false, storyboardConfirmed: false, step: 0 },
     impact: ['只更新标题和故事文字；原角色、镜头、选片与配乐保留。', '故事修改后需要重新确认制作阶段。'] };
@@ -28,6 +49,8 @@ export function adoptScript(original: DramaPlan, incoming: DramaPlan, choice: Sc
     list.push({ id: source.id, name: source.name, description: source.description }); return source.id;
   };
   const appended = selected.map(s => ({ id: s.id, title: s.title, description: s.description, narration: s.narration, duration: s.duration,
+    shotSize: s.shotSize, cameraAngle: s.cameraAngle, cameraMovement: s.cameraMovement, soundEffects: s.soundEffects,
+    speakerId: s.speakerId ? mapRole(s.speakerId,'character') : undefined,
     characterIds: s.characterIds.map(id => mapRole(id,'character')), sceneId: s.sceneId ? mapRole(s.sceneId,'scene') : undefined }));
   const addedRoles = characters.length + scenes.length - original.characters.length - original.scenes.length;
   return { plan: { ...original, characters, scenes, shots: [...original.shots,...appended],
