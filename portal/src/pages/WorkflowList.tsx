@@ -45,6 +45,7 @@ export default function WorkflowList({ embedded = false }: { embedded?: boolean 
   const [pageSize] = useState(12);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [searchValue, setSearchValue] = useState(searchParams.get('search') || '');
+  const [debouncedSearch, setDebouncedSearch] = useState(searchValue);
   const [statusFilter, setStatusFilter] = useState<string>('all');
 
   const fetchData = async () => {
@@ -56,8 +57,8 @@ export default function WorkflowList({ embedded = false }: { embedded?: boolean 
     }
     setLoading(true);
     try {
-      const params: any = { page, pageSize };
-      if (searchValue) params.search = searchValue;
+      const params: any = { page, pageSize, view: 'summary' };
+      if (debouncedSearch) params.keyword = debouncedSearch;
       if (statusFilter !== 'all') params.status = statusFilter;
 
       const res: any = await workflowApi.list(params);
@@ -74,12 +75,12 @@ export default function WorkflowList({ embedded = false }: { embedded?: boolean 
 
   useEffect(() => {
     fetchData();
-  }, [page, pageSize, statusFilter, isAuthenticated]);
+  }, [page, pageSize, statusFilter, isAuthenticated, debouncedSearch]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
       setPage(1);
-      fetchData();
+      setDebouncedSearch(searchValue);
     }, 300);
     return () => clearTimeout(timer);
   }, [searchValue]);

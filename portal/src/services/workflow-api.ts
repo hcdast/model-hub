@@ -26,7 +26,7 @@ export const workflowApi = {
     portalApi.post<unknown, Envelope<{ runId: string }>>(`/workflows/${workflowId}/nodes/${nodeId}/run`, input || {}),
   getRun: (runId: string, signal?: AbortSignal) => portalApi.get<unknown, Envelope<WorkflowRun>>(`/workflows/runs/${runId}`, { signal }),
   listRuns: (id: string, params: { page: number; pageSize: number; status?: string }, signal?: AbortSignal) =>
-    portalApi.get<unknown, Envelope<{ items: WorkflowRun[]; total: number; page: number; pageSize: number }>>(`/workflows/${id}/runs`, { params, signal }),
+    portalApi.get<unknown, Envelope<{ items: WorkflowRun[]; total: number; page: number; pageSize: number }>>(`/workflows/${id}/runs`, { params: { ...params, view: 'summary' }, signal }),
   cancelRun: (runId: string) => portalApi.post(`/workflows/runs/${runId}/cancel`),
   retryRun: (runId: string, nodeIds?: string[]) =>
     portalApi.post(`/workflows/runs/${runId}/retry`, { nodeIds }),

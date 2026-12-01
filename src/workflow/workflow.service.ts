@@ -191,6 +191,7 @@ export class WorkflowService {
    * @returns 分页结果
    */
   async list(query: {
+    view?: 'summary';
     creatorId?: string;
     status?: string;
     tags?: string[];
@@ -238,6 +239,7 @@ export class WorkflowService {
     const [items, total] = await Promise.all([
       this.workflowModel
         .find(filter)
+        .select(query.view === 'summary' ? 'name description status tags createdAt updatedAt nodes.id edges.id' : '')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(pageSize)

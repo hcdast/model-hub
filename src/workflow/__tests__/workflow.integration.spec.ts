@@ -130,6 +130,42 @@ describe('Workflow Integration Tests', () => {
     await expect(executionService.listWorkflowRuns(workflow._id.toString(), 'owner-b', {})).rejects.toThrow('Workflow not found');
   });
 
+  it('returns compact owned workflow cards without changing full definitions or counts', async () => {
+    const dto = { name: 'Large [workflow]', description: 'Saved workflow', nodes: [
+      { id: 'a', type: 'input' as const, position: { x: 0, y: 0 }, data: { parameters: { prompt: 'large prompt'.repeat(20000) } } },
+      { id: 'b', type: 'output' as const, position: { x: 1, y: 0 }, data: { label: 'Output' } },
+    ], edges: [{ id: 'edge', source: { nodeId: 'a', port: 'output' }, target: { nodeId: 'b', port: 'input' } }] };
+    const workflow = await workflowService.create(dto, 'owner-a');
+    await workflowService.create(dto, 'owner-b');
+    const full = await workflowService.list({ creatorId: 'owner-a' });
+    const summary = await workflowService.list({ creatorId: 'owner-a', view: 'summary', keyword: '[workflow]' });
+    expect(summary.total).toBe(1); expect(summary.items).toHaveLength(1);
+    expect(summary.items[0].name).toBe(dto.name);
+    expect(summary.items[0].nodes).toEqual([{ id: 'a' }, { id: 'b' }]);
+    expect(summary.items[0].edges).toEqual([{ id: 'edge' }]);
+    expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(Buffer.byteLength(JSON.stringify(full)) / 20);
+    expect((await workflowService.findById(String(workflow._id), 'owner-a'))?.nodes).toEqual(dto.nodes);
+    expect(full.items[0].nodes).toEqual(dto.nodes);
+  });
+
+  it('loads run history metadata without bulk outputs and retains owned detail reads', async () => {
+    const workflow = await workflowService.create({ name: 'History', nodes: [], edges: [] }, 'owner-a');
+    const workflowId = String(workflow._id), large = 'saved output'.repeat(20000);
+    const run = await runModel.create({ runId: 'large-run', workflowId, workflowVersion: 0, triggerId: 'owner-a', parentTaskId: 'task', status: 'succeeded',
+      input: { text: large }, output: { text: large }, definitionSnapshot: workflow.toObject(), nodeStates: [{ nodeId: 'node', status: 'succeeded', input: { text: large }, output: { text: large }, retryCount: 0 }] });
+    await runModel.create({ ...run.toObject(), _id: undefined, runId: 'foreign-run', triggerId: 'owner-b' });
+    const full = await executionService.listWorkflowRuns(workflowId, 'owner-a', {});
+    const summary = await executionService.listWorkflowRuns(workflowId, 'owner-a', { view: 'summary', status: 'succeeded', pageSize: 1 });
+    expect(summary.total).toBe(1); expect(summary.items[0].runId).toBe('large-run');
+    expect(summary.items[0].toObject()).not.toHaveProperty('input');
+    expect(summary.items[0].toObject()).not.toHaveProperty('output');
+    expect(JSON.stringify(summary)).not.toContain(large);
+    expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(Buffer.byteLength(JSON.stringify(full)) / 100);
+    expect((await executionService.getStatus('large-run', 'owner-a'))?.nodeStates[0].output).toEqual({ text: large });
+    expect(await executionService.getStatus('large-run', 'owner-b')).toBeNull();
+    await expect(executionService.listWorkflowRuns(workflowId, 'owner-b', { view: 'summary' })).rejects.toThrow('Workflow not found');
+  });
+
   it('fails a missing upstream port instead of silently passing the whole object', async () => {
     const workflow = await workflowService.create({
       name: 'missing upstream port',

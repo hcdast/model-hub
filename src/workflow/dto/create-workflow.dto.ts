@@ -291,6 +291,16 @@ export class WorkflowEdgeDto {
 }
 
 export class ListWorkflowQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  keyword?: string;
+
+  @ApiPropertyOptional({ enum: ['summary'], description: '只返回列表元数据和节点、连线 ID；完整定义通过详情接口读取' })
+  @IsOptional()
+  @IsIn(['summary'])
+  view?: 'summary';
+
   @ApiPropertyOptional({ enum: ['draft', 'active', 'archived'] })
   @IsOptional()
   @IsIn(['draft', 'active', 'archived'])
@@ -325,6 +335,10 @@ export class ListWorkflowQueryDto {
 }
 
 export class ListWorkflowRunsQueryDto {
+  @IsOptional()
+  @IsIn(['summary'])
+  view?: 'summary';
+
   @IsOptional()
   @IsIn(['pending', 'running', 'succeeded', 'failed', 'cancelled'])
   status?: string;

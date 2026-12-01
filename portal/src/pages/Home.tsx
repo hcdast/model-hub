@@ -49,7 +49,7 @@ export default function Home() {
     let active = true;
     setWorkflowLoading(true);
     setWorkflowError(false);
-    workflowApi.list({ page: 1, pageSize: 3 }).then(res => {
+    workflowApi.list({ page: 1, pageSize: 3, view: 'summary' }).then(res => {
       if (active) setWorkflows(res.data?.items || []);
     }).catch(() => {
       if (active) setWorkflowError(true);

@@ -17,6 +17,8 @@ import { ResponseTransformInterceptor } from '../../common/interceptors/response
 import { CreateWorkflowTemplateDto } from '../dto/workflow-template.dto';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
+import { templateCatalogEntry } from '../workflow-template-catalog';
+import { emptyTemplateMetrics, TemplateInsightsService } from '../../creation/template-insights.service';
 
 describe('Workflow template discovery and adoption', () => {
   let mongo: MongoMemoryServer;
@@ -88,6 +90,23 @@ describe('Workflow template discovery and adoption', () => {
     expect(result.body.data.examples[0].outputUrl).toBe('https://cdn.test/result.png');
     expect(result.body.data.inputs).toEqual([{ name: 'image', type: 'image', required: true }]);
     for (const text of ['never-public', 'private-upload', 'private-owner', 'parameters', 'workflowDefinition', 'config-a']) expect(JSON.stringify(result.body)).not.toContain(text);
+  });
+
+  it('reads compact catalog documents for newest and recommended lists while retaining full adoption data', async () => {
+    const heavy = JSON.parse(JSON.stringify(definition));
+    heavy.nodes[1].data.parameters.prompt = 'large prompt'.repeat(20000);
+    const template = await seed({ workflowDefinition: heavy });
+    const insights = { metrics: async () => ({ at: Date.now(), metrics: new Map([[String(template._id), emptyTemplateMetrics()]]) }) };
+    const service = new WorkflowTemplateService(templates as any, insights as unknown as TemplateInsightsService);
+    for (const order of ['newest', 'recommended'] as const) {
+      const full = await service.listPublic({ order });
+      const compact = await service.listPublic({ order }, true);
+      expect(compact.total).toBe(full.total);
+      expect(compact.items.map(item => templateCatalogEntry(item.toObject()))).toEqual(full.items.map(item => templateCatalogEntry(item.toObject())));
+      expect(JSON.stringify(compact)).not.toContain('parameters');
+      expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThan(Buffer.byteLength(JSON.stringify(full)) / 20);
+    }
+    expect((await service.findById(String(template._id)))?.workflowDefinition).toEqual(heavy);
   });
 
   it('combines source, scenario and literal keyword search and paginates stable results', async () => {

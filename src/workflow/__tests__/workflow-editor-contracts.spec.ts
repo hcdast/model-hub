@@ -1,7 +1,7 @@
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { CreateWorkflowDto } from '../dto/update-workflow.dto';
-import { ListWorkflowRunsQueryDto } from '../dto/create-workflow.dto';
+import { ListWorkflowQueryDto, ListWorkflowRunsQueryDto } from '../dto/create-workflow.dto';
 import { assignPortInput, modelTaskOutput, readOutputPort } from '../workflow-ports';
 import { ExecutionGraphResolver } from '../execution-graph.resolver';
 import { Workflow } from '../../database/schemas/workflow.schema';
@@ -9,6 +9,14 @@ import { compatibleParams, validateParam } from '../../../portal/src/utils/model
 import type { ParamDefinition } from '../../../portal/src/types/model-params';
 
 describe('Workflow editor contracts', () => {
+  it('accepts explicit summary views and rejects unknown list projections', async () => {
+    for (const dto of [ListWorkflowQueryDto, ListWorkflowRunsQueryDto]) {
+      const query = plainToInstance(dto, { view: 'summary', page: '2', pageSize: '12' });
+      expect(await validate(query, { whitelist: true, forbidNonWhitelisted: true })).toEqual([]);
+      expect(query).toMatchObject({ view: 'summary', page: 2, pageSize: 12 });
+      expect(await validate(plainToInstance(dto, { view: 'raw' }))).toHaveLength(1);
+    }
+  });
   it('preserves bounded rich text, messages, viewport and edge metadata through DTO whitelist', async () => {
     const payload = {
       nodes: [{ id: 'a', type: 'model', position: { x: 1, y: 2 }, data: {

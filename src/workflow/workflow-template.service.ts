@@ -108,7 +108,7 @@ export class WorkflowTemplateService {
     tags?: string[];
     page?: number;
     pageSize?: number;
-  }): Promise<{
+  }, summary = false): Promise<{
     items: WorkflowTemplateDocument[];
     total: number;
     page: number;
@@ -144,13 +144,14 @@ export class WorkflowTemplateService {
     }
 
     const skip = (page - 1) * pageSize;
+    const projection = summary ? 'name description category tags thumbnail source scenario authorName version createdAt updatedAt workflowDefinition.nodes.data.modelId workflowDefinition.inputSchema workflowDefinition.outputMapping' : '';
 
     if (query.order === 'recommended' && this.insights) {
       const [{ metrics }, candidates] = await Promise.all([this.insights.metrics('workflow'), this.templateModel.find(filter).select('_id createdAt').lean().exec()]);
       candidates.sort((a, b) => recommendationScore(metrics.get(String(b._id))) - recommendationScore(metrics.get(String(a._id)))
         || new Date((b as any).createdAt || 0).getTime() - new Date((a as any).createdAt || 0).getTime() || String(b._id).localeCompare(String(a._id)));
       const ids = candidates.slice(skip, skip + pageSize).map(t => t._id);
-      const found = await this.templateModel.find({ ...filter, _id: { $in: ids } }).exec();
+      const found = await this.templateModel.find({ ...filter, _id: { $in: ids } }).select(projection).exec();
       const byId = new Map(found.map(t => [String(t._id), t]));
       return { items: ids.flatMap(id => { const item = byId.get(String(id)); return item ? [item] : []; }), total: candidates.length, page, pageSize };
     }
@@ -158,7 +159,7 @@ export class WorkflowTemplateService {
     const sort: Record<string, 1 | -1> = query.order === 'name' ? { name: 1, _id: 1 }
       : query.order === 'updated' ? { updatedAt: -1, _id: -1 } : { createdAt: -1, _id: -1 };
     const [items, total] = await Promise.all([
-      this.templateModel.find(filter).sort(sort).skip(skip).limit(pageSize).exec(),
+      this.templateModel.find(filter).select(projection).sort(sort).skip(skip).limit(pageSize).exec(),
       this.templateModel.countDocuments(filter).exec(),
     ]);
 

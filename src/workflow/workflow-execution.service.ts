@@ -549,14 +549,15 @@ export class WorkflowExecutionService {
   async listWorkflowRuns(
     workflowId: string,
     clientId: string,
-    query: { status?: string; page?: number; pageSize?: number },
+    query: { status?: string; page?: number; pageSize?: number; view?: 'summary' },
   ) {
-    const workflow = await this.workflowModel.findOne({ _id: workflowId, creatorId: clientId });
+    const workflow = await this.workflowModel.findOne({ _id: workflowId, creatorId: clientId }).select('_id').lean();
     if (!workflow) throw new NotFoundException('Workflow not found');
     return this.listRuns({ ...query, workflowId, triggerId: clientId });
   }
 
   async listRuns(query: {
+    view?: 'summary';
     workflowId?: string;
     triggerId?: string;
     status?: string;
@@ -577,7 +578,7 @@ export class WorkflowExecutionService {
     const [items, total] = await Promise.all([
       this.runModel
         .find(filter)
-        .select('-definitionSnapshot')
+        .select(query.view === 'summary' ? 'runId workflowId status createdAt updatedAt startedAt completedAt stats error' : '-definitionSnapshot')
         .sort({ createdAt: -1, _id: -1 })
         .skip((page - 1) * pageSize)
         .limit(pageSize),

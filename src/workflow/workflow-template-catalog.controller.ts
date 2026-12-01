@@ -14,8 +14,7 @@ export class WorkflowTemplateCatalogController {
   @Get()
   @ApiOperation({ summary: '浏览已发布模板（无需登录）' })
   async list(@Query() query: ListTemplateCatalogDto) {
-    const result = await this.templates.listPublic(query);
-    const stats = await this.insights?.metrics('workflow');
+    const [result, stats] = await Promise.all([this.templates.listPublic(query, true), this.insights?.metrics('workflow')]);
     return { ...result, computedAt: stats ? new Date(stats.at).toISOString() : undefined, items: result.items.map(item => ({ ...templateCatalogEntry(item.toObject()), metrics: stats?.metrics.get(String(item._id)) || emptyTemplateMetrics() })) };
   }
 
