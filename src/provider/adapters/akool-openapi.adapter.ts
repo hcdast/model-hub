@@ -9,7 +9,8 @@ import { createRuntimeConfiguredAxios } from '../create-runtime-axios';
 const VOICE_MODEL = 'Akool Multilingual 3';
 const EMOTIONS = ['happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised', 'neutral'];
 type AffinityConfig = AxiosRequestConfig & { __preferredAccountId: string };
-export interface OpenapiVoice { id: string; name: string; preview?: string; locale?: string; language?: string; model: string }
+export interface OpenapiVoice { id: string; name: string; preview?: string; locale?: string; language?: string; model: string; gender?: string; age: string[]; style: string[]; scenario: string[] }
+export interface OpenapiVoiceFilters { name?: string; gender?: string; age?: string; style?: string; scenario?: string }
 function reference(parts: string[]) { return `akool-voice:${Buffer.from(JSON.stringify(parts)).toString('base64url')}`; }
 function parseReference(value: unknown, count: number): string[] {
   try {
@@ -71,19 +72,29 @@ export class AkoolOpenapiAdapter implements IProviderAdapter {
     }
     return body.data;
   }
-  async voices(page = 1, size = 20) {
+  async voices(page = 1, size = 20, filters: OpenapiVoiceFilters = {}) {
     this.assertEnabled();
     if (!Number.isInteger(page) || page < 1 || page > 1000 || !Number.isInteger(size) || size < 1 || size > 50) throw new Error('音色分页参数无效');
     const account = this.accounts.getActiveAccounts(this.providerName)[0];
     if (!account) throw new Error('请管理员在 akool-openapi 账号池配置并启用 API Key');
     const accountId = String(account._id);
-    const response = await this.readVoice('/api/open/v4/voice/list', { ...this.affinity(accountId), params: { type: 2, page, size } });
+    const search: Record<string, string> = {};
+    for (const key of ['name', 'gender', 'age', 'style', 'scenario'] as const) if (filters[key]) {
+      if (typeof filters[key] !== 'string' || filters[key]!.length > 100) throw new Error('音色筛选参数无效');
+      search[key] = filters[key]!.trim();
+    }
+    // Live official voices use "Middle aged"; the documented/UI enum is "Middle".
+    // Passing "Middle" upstream currently returns an empty list.
+    if (search.age === 'Middle') search.age = 'Middle aged';
+    const response = await this.readVoice('/api/open/v4/voice/list', { ...this.affinity(accountId), params: { type: 2, page, size, ...search } });
     const data = this.unwrap(response.data);
     if (!Array.isArray(data.result)) throw new Error('供应商音色列表格式无效');
     const items: OpenapiVoice[] = data.result.filter((v: any) => v.status === 3 && v.voice_model_name === VOICE_MODEL && v.voice_id && v._id).map((v: any) => ({
       id: reference([accountId, String(v._id), String(v.voice_id)]), name: String(v.name || '官方音色').slice(0, 100),
       preview: mediaUrl(v.preview), locale: typeof v.locale === 'string' ? v.locale : undefined,
       language: typeof v.language === 'string' ? v.language : undefined, model: VOICE_MODEL,
+      gender: typeof v.gender === 'string' ? v.gender.slice(0, 40) : undefined,
+      age: voiceTags(v.age), style: voiceTags(v.style), scenario: voiceTags(v.scenario),
     }));
     return { items, page, hasMore: Number(data.count) > page * size };
   }
@@ -136,3 +147,5 @@ export class AkoolOpenapiAdapter implements IProviderAdapter {
   }
   getRateLimitConfig() { return this.runtime.getSubmitLimitsSync(this.providerName); }
 }
+
+function voiceTags(value: unknown): string[] { return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string').slice(0, 20).map(v => v.slice(0, 80)) : []; }

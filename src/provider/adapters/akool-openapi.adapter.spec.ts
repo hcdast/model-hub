@@ -6,7 +6,7 @@ describe('VoiceLab v4 HTTP contract and account affinity (no supplier calls)', (
   let server: Server, adapter: AkoolOpenapiAdapter, requests: any[], resultStatus: number, replyCode: number, enabled: boolean;
   let accounts: any[];
   let failures: { path: string; statuses: number[] } | undefined;
-  const voice = { _id: 'voice-doc', voice_id: 'official-voice', name: '清晰旁白', status: 3, voice_model_name: 'Akool Multilingual 3', locale: 'zh', language: 'Chinese', preview: 'https://media.example/sample.mp3' };
+  const voice = { _id: 'voice-doc', voice_id: 'official-voice', name: '清晰旁白', status: 3, voice_model_name: 'Akool Multilingual 3', locale: 'zh', language: 'Chinese', gender: 'Female', age: ['Young'], style: ['Calm'], scenario: ['Narration'], preview: 'https://media.example/sample.mp3' };
   beforeAll(async () => {
     server = createServer((req, res) => {
       let body = ''; req.on('data', c => body += c); req.on('end', () => {
@@ -29,6 +29,22 @@ describe('VoiceLab v4 HTTP contract and account affinity (no supplier calls)', (
   afterAll(async () => { await new Promise<void>(r => server.close(() => r())); });
   beforeEach(() => { requests = []; failures = undefined; resultStatus = 3; replyCode = 1000; enabled = true; accounts = [{ _id: 'account-a', api_key: 'fixture-key-a' }, { _id: 'account-b', api_key: 'fixture-key-b' }]; });
   async function input() { const list = await adapter.voices(); return { text: '你好，世界！', voice_id: list.items[0].id, voice_model_name: 'Akool Multilingual 3', speed: 1.1, volume: 60, emotion: 'happy', language_code: 'zh' }; }
+  it('forwards official voice filters and returns audition metadata without credentials', async () => {
+    const result = await adapter.voices(2, 20, { name: '旁白', gender: 'Female', age: 'Young' });
+    const query = new URL(requests[0].url, 'https://example.com').searchParams;
+    expect(Object.fromEntries(query)).toEqual({ type: '2', page: '2', size: '20', name: '旁白', gender: 'Female', age: 'Young' });
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({ name: '清晰旁白', gender: 'Female', age: ['Young'], style: ['Calm'], scenario: ['Narration'], preview: voice.preview });
+    expect(JSON.stringify(result)).not.toContain('fixture-key');
+  });
+  it('maps the documented middle-age filter to the live supplier tag without changing other ages', async () => {
+    await adapter.voices(1, 20, { age: 'Middle' });
+    expect(new URL(requests[0].url, 'https://example.com').searchParams.get('age')).toBe('Middle aged');
+    await adapter.voices(1, 20, { age: 'Elderly' });
+    expect(new URL(requests[1].url, 'https://example.com').searchParams.get('age')).toBe('Elderly');
+    await adapter.voices(1, 20, { age: 'Young' });
+    expect(new URL(requests[2].url, 'https://example.com').searchParams.get('age')).toBe('Young');
+  });
   it('lists only compatible ready voices without exposing keys and submits documented fields using the same account', async () => {
     const i = await input(); const submitted = await adapter.submitTask({ taskId: 'test', model: 'tts', input: i });
     const post = requests.find(r => r.method === 'POST');

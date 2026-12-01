@@ -12,6 +12,9 @@ export type ModelConfigDocument = HydratedDocument<ModelConfig>;
 export class ModelConfig {
   @Prop()
   icon?: string;
+  /** Model card artwork, separate from the publisher icon. */
+  @Prop()
+  cover_url?: string;
   /** 与创建任务请求体 `model` 一致（含 `/` 的路径） */
   @Prop({ required: true, index: true })
   model_id!: string;

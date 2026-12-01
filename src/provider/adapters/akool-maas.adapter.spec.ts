@@ -43,6 +43,18 @@ describe('AKOOL MaaS HTTP protocol (local server, no supplier calls)', () => {
     expect(requests[0].body).toEqual({ input: { prompt: 'test', duration: -1, generate_audio: false } });
     expect(input.model).toBe('alibaba/wan-3.0/video');
   });
+  it('submits MaaS MiniMax HD voice parameters unchanged and reads the completed audio result', async () => {
+    const contract = require('../../common/fixtures/minimax-speech28-hd-maas.contract.json');
+    const input = { model: contract.model_id, text: '你好🌧', voice_id: 'English_expressive_narrator', speed: 1.1, vol: 0.8, pitch: 0, language_boost: 'Chinese', format: 'mp3', sample_rate: 32000, bitrate: 128000, channel: 1 };
+    const result = await adapter.submitTask({ taskId: 'voice-task', model: 'stored-provider-alias', input, options: { featureType: 'tts' } });
+    expect(result).toMatchObject({ providerTaskId: 'upstream-task', isSync: false });
+    expect(requests[0].url).toBe('/api/v1/run/minimax%2Fspeech-2.8-hd%2Ftext-to-speech');
+    const { model, ...body } = input;
+    expect(requests[0].body).toEqual({ input: body });
+    expect(requests[0].headers['idempotency-key']).toBe('voice-task');
+    reply = { status: 'completed', output: { audio_url: 'https://media.example/voice.mp3' } };
+    expect(await adapter.queryTask(result.providerTaskId)).toMatchObject({ status: 'succeeded', result: reply.output });
+  });
   it('routes explicitly configured LLMs to their separate host and preserves token usage for settlement', async () => {
     reply = { id: 'chatcmpl-local', choices: [{ message: { role: 'assistant', content: '{"title":"信"}' }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 } };
     const result = await adapter.submitTask({ taskId: 'script-task', model: 'local-script', input: { maas_protocol: 'chat-completions', model: 'verified-model', prompt: '生成分镜', max_tokens: 2048, temperature: 0, stream: false, private_metadata: 'omit' } });

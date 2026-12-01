@@ -9,6 +9,7 @@ export interface CatalogModel {
   model_name: string;
   provider: string;
   description: string;
+  cover_url?: string;
   tags: string[];
 }
 export interface CatalogModelDoc extends CatalogModel, Omit<ModelContract, 'params'> {

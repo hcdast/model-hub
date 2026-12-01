@@ -53,9 +53,16 @@ tmp/
 *.tsbuildinfo
 !scripts/check-docs.cjs
 !scripts/sync-docs.cjs
+!scripts/sync-maas-capabilities.cjs
+!scripts/sync-maas-capabilities.test.cjs
 !scripts/prepare-maas-llm.cjs
 !scripts/maas-llm.test.cjs
+!scripts/prepare-maas-tts.cjs
+!scripts/migrate-maas-tts.cjs
+!scripts/maas-tts.test.cjs
 !scripts/inspect-short-drama-acceptance.cjs
+!scripts/check-social-readiness.cjs
+!scripts/check-social-readiness.test.cjs
 !scripts/lib/
 scripts/lib/*
 !scripts/lib/generate-task-demo-appendix.cjs

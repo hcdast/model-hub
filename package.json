@@ -29,6 +29,7 @@
     "seed:rbac": "node scripts/seed-rbac-permissions.cjs",
     "seed:templates": "ts-node src/workflow/seed-starter-templates.ts",
     "sync:docs": "node scripts/sync-docs.cjs",
+    "sync:maas-capabilities": "node scripts/sync-maas-capabilities.cjs",
     "validate:docs": "node scripts/check-docs.cjs",
     "validate:dashboard-menu": "node scripts/validate-dashboard-menu.cjs",
     "build:all": "npm run validate:dashboard-menu && npm run build && npm run build:dashboard && npm run build:portal",
@@ -37,10 +38,12 @@
     "test:creation:browser": "npm --prefix portal run build -- --outDir ../output/creation-portal-dist && npm --prefix dashboard run build -- --outDir ../output/creation-dashboard-dist && playwright test --config playwright.creation.config.cjs",
     "test:admin:operations": "jest --runInBand --runTestsByPath src/admin/admin-permissions.integration.spec.ts src/provider-health/operations.integration.spec.ts src/notification/channels/delivery.integration.spec.ts src/billing/reconciliation.spec.ts",
     "assets:prune": "node scripts/prune-dashboard-assets.cjs",
-    "audit:money": "node scripts/audit-money.cjs"
+    "audit:money": "node scripts/audit-money.cjs",
+    "social:readiness": "node scripts/check-social-readiness.cjs"
   },
   "dependencies": {
     "@akool-sdk/storage": "^0.4.0",
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "@ffprobe-installer/ffprobe": "^2.1.2",
     "@nestjs/bull": "^10.2.3",
     "@nestjs/common": "^10.4.15",
@@ -58,6 +61,7 @@
     "bull": "^4.16.5",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.14.1",
+    "form-data": "^4.0.5",
     "helmet": "^8.0.0",
     "ioredis": "^5.4.2",
     "joi": "^17.13.3",

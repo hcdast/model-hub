@@ -1,0 +1,29 @@
+{
+  "contract_version": 2,
+  "model_id": "minimax/speech-2.8-hd/text-to-speech",
+  "model_type": "tts",
+  "provider": "akool-maas",
+  "model_name": "MiniMax Speech 2.8 HD · MaaS",
+  "description": "通过 AKOOL MaaS 合成旁白，支持系统音色、已激活的自定义音色和多语言文本。",
+  "disabled": true,
+  "params": {
+    "model": { "type": "string", "required": true, "hide": true, "default": "minimax/speech-2.8-hd/text-to-speech", "enum": ["minimax/speech-2.8-hd/text-to-speech"] },
+    "text": { "type": "string", "required": true, "minLength": 1, "maxLength": 9999, "label": "旁白文字", "ui_type": "textarea" },
+    "voice_id": { "type": "string", "required": true, "minLength": 1, "default": "English_expressive_narrator", "label": "音色 ID", "ui_type": "input", "description": "使用 MaaS 文档中的 MiniMax 系统音色或该供应商账号已激活的自定义音色，不能使用其他供应商的音色 ID。" },
+    "speed": { "type": "number", "required": false, "default": 1, "min": 0.5, "max": 2, "label": "语速" },
+    "vol": { "type": "number", "required": false, "default": 1, "min": 0.1, "max": 10, "label": "生成音量" },
+    "pitch": { "type": "integer", "required": false, "default": 0, "min": -12, "max": 12, "label": "音调" },
+    "language_boost": { "type": "string", "required": false, "default": "auto", "label": "语言增强", "enum": ["auto", "Chinese", "Chinese,Yue", "English", "Japanese", "Korean", "Spanish", "French", "German", "Portuguese", "Italian", "Russian", "Arabic", "Turkish", "Dutch", "Ukrainian", "Vietnamese", "Indonesian", "Thai", "Polish", "Romanian", "Greek", "Czech", "Finnish", "Hindi", "Bulgarian", "Danish", "Hebrew", "Malay", "Persian", "Slovak", "Swedish", "Croatian", "Filipino", "Hungarian", "Norwegian", "Slovenian", "Catalan", "Nynorsk", "Tamil", "Afrikaans"] },
+    "sample_rate": { "type": "integer", "required": false, "default": 32000, "enum": [8000, 16000, 22050, 24000, 32000, 44100], "label": "采样率（Hz）" },
+    "bitrate": { "type": "integer", "required": false, "default": 128000, "enum": [32000, 64000, 128000, 256000], "label": "MP3 比特率" },
+    "format": { "type": "string", "required": false, "default": "mp3", "enum": ["mp3", "wav", "flac"], "label": "音频格式" },
+    "channel": { "type": "integer", "required": false, "default": 1, "enum": [1, 2], "label": "声道数" }
+  },
+  "ui_schema": { "order": ["text", "voice_id", "speed", "vol", "pitch", "language_boost", "sample_rate", "bitrate", "format", "channel"], "advanced": ["language_boost", "sample_rate", "bitrate", "format", "channel"] },
+  "output_schema": { "type": "object", "required": true, "properties": { "audio_url": { "type": "string", "required": true, "format": "uri", "media": { "kind": "audio" } } } },
+  "pricing": { "usage_type": "count", "usage_param": "text", "usage_measure": "characters" },
+  "docs": {
+    "sections": [{ "title": "模型文档", "content": "https://maas-fat.akool.io/router/minimax/speech-2.8-hd/text-to-speech；通过 akool-maas 的 /api/v1/run 接口提交并查询任务。" }],
+    "limitations": ["平台积分价格必须按每个 Unicode 字符配置，不是每千字符；不可直接填入 MaaS 美元价格。", "音色必须对 MaaS 使用的供应商账号有效；其他供应商的克隆音色不能直接复用。", "模板默认停用，配置有效积分价格并确认 MaaS 供应商可用后再启用。"]
+  }
+}

@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Alert, Button, Empty, Input, Pagination, Select, Skeleton, Tag } from 'antd';
 import { AppstoreOutlined, ArrowRightOutlined, AudioOutlined, BookOutlined, FileTextOutlined, PictureOutlined, SearchOutlined, UnorderedListOutlined, UserOutlined, VideoCameraOutlined } from '@ant-design/icons';
@@ -21,14 +21,17 @@ const groupIcons = { all: AppstoreOutlined, image: PictureOutlined, video: Video
 const covers = { image: [product, landscape, editorial], video: [landscape, city, orbit], audio: [audio], text: [editorial], character: [portrait], other: [orbit] };
 
 function ModelVisual({ model }: { model: CatalogModel }) {
+  const [failedCover, setFailedCover] = useState<string>();
   const group = catalogGroup(model.model_type);
   const Icon = groupIcons[group];
   const name = model.model_name || model.model_id;
-  const cover = group === 'video' && /^Akool\b/i.test(name) ? landscape
+  const fallback = group === 'video' && /^Akool\b/i.test(name) ? landscape
     : group === 'image' && model.model_type === 'imageToImage' ? product
     : covers[group][catalogVisualIndex(model.model_id, model.model_name, covers[group].length)];
-  return <div className={`collection-cover collection-tone-${group}`}>
-    <img src={cover} alt="" loading="lazy" />
+  const configuredCover = model.cover_url?.trim();
+  const cover = configuredCover && /^(https?:\/\/|\/(?!\/))/.test(configuredCover) && configuredCover !== failedCover ? configuredCover : undefined;
+  return <div className={`collection-cover collection-tone-${group}${cover ? ' collection-cover-model' : ''}`} style={cover ? { backgroundImage: `url(${fallback})` } : undefined}>
+    <img src={cover || fallback} alt="" loading="lazy" decoding="async" onError={cover ? () => setFailedCover(cover) : undefined} />
     <span className="collection-cover-icon"><Icon /></span>
     <span className="collection-family">{name.split(/[\s/]+/)[0]}</span>
   </div>;
@@ -122,7 +125,7 @@ export default function Models() {
         </div>
       </div>
     </div>
-    <p className="collection-illustration-note">{t('Capability illustrations, not model-generated samples.')}</p>
+    <p className="collection-illustration-note">{t('Model covers are provided by the model publisher. Illustrations appear when a cover is unavailable.')}</p>
     {error ? <Alert type="error" showIcon message={t('Unable to load models')} description={t('Please try again later.')} action={<Button onClick={retry}>{t('Retry')}</Button>} /> :
       loading ? <div className="collection-grid">{Array.from({ length: 8 }, (_, index) => <div className="collection-card collection-skeleton" key={index}><Skeleton active /></div>)}</div> :
       !filtered.length ? <Empty description={<><p>{t('No models found')}</p><p>{t(models.length ? 'Try another search or clear the filters.' : 'No models are available yet.')}</p></>} /> :

@@ -3,7 +3,7 @@ import type { ParamDefinition, ParamDefinitions } from '../interfaces/param-defi
 import { validateParamDefinitions } from './param-definition-validator';
 import { validateParams } from './param-validator';
 
-export const MODEL_CONFIG_FIELDS = ['icon', 'model_id', 'model_type', 'provider', 'provider_model_name', 'model_name', 'description', 'tags', 'sort', 'disabled', 'unit_price_map', 'params', 'contract_version', 'params_rules', 'ui_schema', 'output_schema', 'docs', 'examples', 'pricing'] as const;
+export const MODEL_CONFIG_FIELDS = ['icon', 'cover_url', 'model_id', 'model_type', 'provider', 'provider_model_name', 'model_name', 'description', 'tags', 'sort', 'disabled', 'unit_price_map', 'params', 'contract_version', 'params_rules', 'ui_schema', 'output_schema', 'docs', 'examples', 'pricing'] as const;
 export function pickModelConfig(value: Record<string, any>): Record<string, any> {
   return Object.fromEntries(MODEL_CONFIG_FIELDS.filter(k => value[k] !== undefined).map(k => [k, value[k]]));
 }

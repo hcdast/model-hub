@@ -304,7 +304,7 @@ export default function ApiKeys() {
 
       {returnTo && <Alert type="info" showIcon style={{ marginBottom: tokens.spacing.xl }}
         message={t('Browser creation uses your account')}
-        description={t('You can return to creation without creating an API Key. Paid generation uses your account balance; project budgets do not add funds. API Keys are for programmatic access.')}
+        description={t('You can return to creation without creating an API Key. Paid generation uses your account balance. API Keys are for programmatic access.')}
         action={<Link to={returnTo}><Button>{t(returnTo.startsWith('/short-dramas/') ? 'Back to short drama' : 'Back to workflow')}</Button></Link>} />}
       {/* 用户角色和限制信息 */}
       {limits && (

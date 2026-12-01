@@ -6,9 +6,10 @@ import { ModelConfig, ModelConfigDocument } from '../database/schemas/model-conf
 import { generateParamDoc } from '../common/utils/param-doc-generator';
 import { publicDefinition, publicDefinitions, publicValue } from '../common/utils/model-contract';
 import { modelUsageType } from '../common/utils/model-pricing';
+import { modelCover } from '../common/utils/model-cover';
 
 // Public catalog responses deliberately omit routing, billing and hidden parameters.
-const catalogFields = 'model_id model_type model_name provider description tags sort';
+const catalogFields = 'model_id model_type model_name provider description tags sort cover_url';
 const summary = (model: ModelConfig & { _id?: unknown }) => ({
   ...(model._id ? { config_id: String(model._id) } : {}),
   model_id: model.model_id,
@@ -16,6 +17,7 @@ const summary = (model: ModelConfig & { _id?: unknown }) => ({
   model_name: model.model_name,
   provider: model.provider,
   description: model.description || '',
+  cover_url: modelCover(model),
   tags: (model.tags || []).filter((tag): tag is string => typeof tag === 'string'),
 });
 
@@ -28,7 +30,7 @@ export class PublicModelCatalogController {
   @ApiOperation({ summary: '公开的可用模型列表（无需登录）' })
   async list() {
     const models = await this.models.find({ disabled: { $ne: true } })
-      .select(catalogFields).sort({ sort: -1, model_id: 1, model_type: 1 }).lean<ModelConfig[]>();
+      .select(`${catalogFields} params.model.default`).sort({ sort: -1, model_id: 1, model_type: 1 }).lean<ModelConfig[]>();
     return { items: models.map(summary), total: models.length };
   }
 

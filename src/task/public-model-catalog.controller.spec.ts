@@ -15,7 +15,7 @@ describe('Public model catalog', () => {
   let base: string;
   const record = {
     _id: '507f1f77bcf86cd799439011', model_id: 'vendor/model/edit', model_type: 'imageToImage', model_name: 'Image editor',
-    provider: 'vendor', description: 'Public description', tags: ['image', { internal: 'private' }],
+    provider: 'vendor', description: 'Public description', cover_url: 'https://cdn.example.com/models/editor.webp', tags: ['image', { internal: 'private' }],
     provider_model_name: 'private-route', unit_price_map: { internal: 'private-price' }, disabled: false,
     params: { prompt: { type: 'string', required: true, description: 'Describe the image' },
       size: { type: 'integer', required: false, default: 1024, min: 256, max: 2048 },
@@ -40,9 +40,9 @@ describe('Public model catalog', () => {
     const response = await fetch(`${base}/v1/catalog/models`);
     expect(response.status).toBe(200);
     const body = await response.json();
-    expect(body).toMatchObject({ code: 0, data: { total: 1, items: [{ model_id: record.model_id, tags: ['image'] }] } });
+    expect(body).toMatchObject({ code: 0, data: { total: 1, items: [{ model_id: record.model_id, cover_url: record.cover_url, tags: ['image'] }] } });
     expect(model.find).toHaveBeenCalledWith({ disabled: { $ne: true } });
-    expect(query.select).toHaveBeenCalledWith('model_id model_type model_name provider description tags sort');
+    expect(query.select).toHaveBeenCalledWith('model_id model_type model_name provider description tags sort cover_url params.model.default');
     expect(JSON.stringify(body)).not.toMatch(/private|secret|unit_price_map|params/);
   });
 
@@ -55,8 +55,18 @@ describe('Public model catalog', () => {
       { name: 'prompt', type: 'string', required: true, description: 'Describe the image' },
       { name: 'size', type: 'integer', required: false, default: 1024, min: 256, max: 2048 },
     ]);
+    expect(body.data.cover_url).toBe(record.cover_url);
     expect(model.findOne).toHaveBeenCalledWith({ model_id: record.model_id, model_type: 'imageToImage', provider: 'vendor', disabled: { $ne: true } });
     expect(JSON.stringify(body)).not.toMatch(/private|secret|unit_price_map/);
+  });
+
+  it('resolves upstream covers without exposing internal model parameters', async () => {
+    query.lean.mockResolvedValueOnce([{ ...record, cover_url: undefined, model_id: 'wan-3-0/text-to-video',
+      params: { model: { default: 'alibaba/wan-3.0/video', hide: true } } }]);
+    const body = await (await fetch(`${base}/v1/catalog/models`)).json();
+    expect(body.data.items[0].cover_url).toBe('https://d1s3annbwribom.cloudfront.net/marketplace/thumbnails/2026/08/03/42128196d8d0.jpeg');
+    expect(body.data.items[0]).not.toHaveProperty('params');
+    expect(body.data.items[0]).not.toHaveProperty('provider_model_name');
   });
 
   it('rejects missing and structured model identifiers', async () => {

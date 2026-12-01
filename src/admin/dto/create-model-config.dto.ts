@@ -20,6 +20,9 @@ import type { ModelContract } from '../../common/interfaces/model-contract.inter
 export class CreateModelConfigDto {
   @IsOptional() @IsString()
   icon?: string;
+  @ApiPropertyOptional({ description: '模型卡片封面地址，与厂商图标独立' })
+  @IsOptional() @IsString() @MaxLength(2048)
+  cover_url?: string;
   @IsOptional() @IsNumber() @IsIn([1, 2])
   contract_version?: number;
   @IsOptional() @IsArray()
