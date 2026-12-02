@@ -20,8 +20,11 @@ describe('Application startup failure handling', () => {
       setVersion() { return this; } addApiKey() { return this; }
       addBearerAuth() { return this; } build() { return {}; }
     }
+    const applicationLogger = { log, error };
+    const create = jest.fn(async () => { if (createFailure) throw failure; return app; });
     const imports: Record<string, unknown> = {
-      '@nestjs/core': { NestFactory: { create: async () => { if (createFailure) throw failure; return app; } } },
+      './common/logging/bootstrap-logger': { applicationLogger },
+      '@nestjs/core': { NestFactory: { create } },
       '@nestjs/common': { Logger, ValidationPipe: class {} },
       '@nestjs/swagger': { DocumentBuilder, SwaggerModule: { createDocument: () => ({}), setup: jest.fn() } },
       '@nestjs/mongoose': { getModelToken: () => 'model' },
@@ -42,7 +45,7 @@ describe('Application startup failure handling', () => {
     });
     // Drain the async bootstrap and its rejection handler, without starting any server or DB.
     await new Promise<void>(resolve => setImmediate(resolve));
-    return { app, error, log, exit };
+    return { app, error, log, exit, create, applicationLogger };
   }
 
   it('exits when a database error interrupts module initialization during listen', async () => {
@@ -65,6 +68,7 @@ describe('Application startup failure handling', () => {
     expect(result.app.listen).toHaveBeenCalledWith(3000);
     expect(result.exit).not.toHaveBeenCalled();
     expect(result.error).not.toHaveBeenCalled();
+    expect(result.create).toHaveBeenCalledWith(expect.any(Function), { rawBody: true, logger: result.applicationLogger });
     expect(result.log).toHaveBeenCalledWith('Model-Hub [api] running on port 3000');
   });
 });

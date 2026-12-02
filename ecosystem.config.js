@@ -9,7 +9,8 @@
 module.exports = {
   apps: [
     {
-      name: 'model-hub-api',
+      name: 'api',
+      time: false,
       script: 'dist/main.js',
       instances: 1,
       exec_mode: 'cluster',
@@ -19,7 +20,8 @@ module.exports = {
       },
     },
     {
-      name: 'model-hub-worker',
+      name: 'worker',
+      time: false,
       script: 'dist/main.js',
       instances: 1,
       exec_mode: 'fork',
@@ -29,7 +31,8 @@ module.exports = {
       },
     },
     {
-      name: 'model-hub-scheduler',
+      name: 'scheduler',
+      time: false,
       script: 'dist/main.js',
       instances: 1,
       exec_mode: 'fork',
@@ -39,7 +42,8 @@ module.exports = {
       },
     },
     {
-      name: 'model-hub-admin-server',
+      name: 'admin-server',
+      time: false,
       script: 'dist/main.js',
       instances: 1,
       exec_mode: 'fork',
@@ -49,7 +53,8 @@ module.exports = {
       },
     },
     {
-      name: 'model-hub-portal',
+      name: 'portal',
+      time: false,
       script: 'server.cjs',
       cwd: './portal',
       instances: 1,

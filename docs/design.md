@@ -378,7 +378,7 @@ Portal 是面向外部开发者的独立前端应用，提供：
 ```javascript
 // ecosystem.config.js
 {
-  name: 'model-hub-portal',
+  name: 'portal',
   script: 'node_modules/serve/build/main.js',
   args: ['-s', 'dist', '-l', '7004'],
   cwd: './portal',

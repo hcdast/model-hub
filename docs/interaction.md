@@ -534,7 +534,7 @@ npm run audit:money
 
 `npm --prefix portal run build` 构建前端。`npm --prefix portal start` 使用 `portal/server.cjs` 托管 `dist`，同时将 `/api/*` 代理到后端的对应路径（去掉 `/api` 前缀）。默认门户端口 `7004`，后端目标 `http://127.0.0.1:7000`，可用 `PORT`、`HOST`、`PORTAL_API_TARGET` 配置。
 
-PM2 的 `model-hub-portal` 使用相同服务器。已有 PM2 注册若仍指向 `serve`，需重建该门户进程注册，以便启动脚本更新生效。纯 `serve -s dist` 不提供 API 代理。
+PM2 的 `portal` 使用相同服务器。已有 PM2 注册若仍指向 `serve`，需重建该门户进程注册，以便启动脚本更新生效。纯 `serve -s dist` 不提供 API 代理。
 
 验证：`node --test portal/server.test.cjs`；后端 Jest 用例 `src/task/public-model-catalog.controller.spec.ts` 覆盖公开字段、匿名访问、厂商与能力选择、隐藏参数、原认证边界、文档示例和翻译字典。
 

@@ -215,10 +215,10 @@ ecosystem.config.js (PM2 启动 4 个进程)
 
 | 进程 | PROCESS_TYPE | PM2 端口 | 模式 | 职责 |
 |------|-------------|---------|------|------|
-| **model-hub-api** | `api` | 7000 | cluster | 接收业务方 HTTP 请求，任务 CRUD，通过 QueueRouterService 按功能/厂商入队 |
-| **model-hub-worker** | `worker` | 7001 | fork | 消费 12 个 Bull 队列，调用厂商 API 提交任务，RateLimiter 限流/并发控制 |
-| **model-hub-scheduler** | `scheduler` | 7002 | fork | Cron 定时轮询厂商任务状态，分布式锁防多实例竞争，定时统计聚合 |
-| **model-hub-admin-server** | `admin-server` | 7003 | fork | 管理后台 API + React SPA 托管，独立 JWT 鉴权 |
+| **api** | `api` | 7000 | cluster | 接收业务方 HTTP 请求，任务 CRUD，通过 QueueRouterService 按功能/厂商入队 |
+| **worker** | `worker` | 7001 | fork | 消费 12 个 Bull 队列，调用厂商 API 提交任务，RateLimiter 限流/并发控制 |
+| **scheduler** | `scheduler` | 7002 | fork | Cron 定时轮询厂商任务状态，分布式锁防多实例竞争，定时统计聚合 |
+| **admin-server** | `admin-server` | 7003 | fork | 管理后台 API + React SPA 托管，独立 JWT 鉴权 |
 
 ### 关键设计点
 
@@ -294,20 +294,37 @@ pm2 start ecosystem.config.js
 pm2 status
 
 # 查看日志
-pm2 logs model-hub-api
-pm2 logs model-hub-admin-server
+pm2 logs api
+pm2 logs admin-server
 
 # 重启全部
 pm2 reload ecosystem.config.js
 
 # 单独重启管理后台
-pm2 restart model-hub-admin-server
+pm2 restart admin-server
 
 # 停止
 pm2 stop ecosystem.config.js
 ```
 
-Portal 的静态服务依赖 `portal/node_modules/serve/build/main.js`，仅在仓库根目录安装依赖不会安装这个入口。若 PM2 提示该脚本不存在，在仓库根目录执行 `npm run install:portal`、`npm run build:portal`，再执行 `pm2 start ecosystem.config.js --only model-hub-portal`。确认进程正常后执行 `pm2 save`。
+Portal 的静态服务使用 `portal/server.cjs`。在仓库根目录执行 `npm run install:portal`、`npm run build:portal`，再执行 `pm2 start ecosystem.config.js --only portal`。确认进程正常后执行 `pm2 save`。
+
+应用日志统一使用进程所在系统时区的 24 小时制时间，格式为 `YYYY/MM/DD HH:mm:ss LEVEL [模块] 内容`，例如：
+
+```text
+2026/12/02 18:38:55 LOG [QueueRegistryService] Queue registered: callback
+2026/12/02 18:38:55 WARN GET /v1/tasks 503
+```
+
+日志头去掉 `[Nest]`、PID、AM/PM、级别对齐空格、`+Nms` 和通用的 `[HTTP]` 上下文；保留具体模块、日志级别、正文及错误堆栈。PM2 不再额外添加时间，进程前缀缩短为 `api`、`worker`、`scheduler`、`admin-server`、`portal`。单进程查看时可用 `pm2 logs admin-server --raw` 隐藏 PM2 自带的 ID/进程名前缀；外层终端或日志查看器自行添加的时间、行号需要在对应工具中关闭。
+
+已有 `model-hub-*` 注册不会自动改名。更新构建后，在计划重启时先移除旧注册，再按新配置启动，避免新旧 worker/scheduler 同时运行；以下命令会重启这些服务：
+
+```bash
+pm2 delete model-hub-api model-hub-worker model-hub-scheduler model-hub-admin-server model-hub-portal
+pm2 start ecosystem.config.js
+pm2 save
+```
 
 后端 `npm run build` 会复用已通过类型检查的构建结果。源码、构建配置、依赖锁文件和编译产物均未变化时，直接跳过编译；仅修改已有源码时复用 `dist/backend.tsbuildinfo` 增量编译。首次构建、增删源码文件、配置或依赖变化、产物缺失或被修改时，自动清理 `dist` 后全量重建，避免遗留旧模块或缺少运行文件。`postbuild` 仍会更新 `dist/build-info.json`。生产编译保留严格类型检查、装饰器元数据及 source map，仅加载 Node 全局类型，不生成运行时不需要的 `.d.ts` 文件；测试仍使用原有 TypeScript 配置。
 

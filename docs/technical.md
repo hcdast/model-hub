@@ -4172,7 +4172,7 @@ MinIO 使用当前 minio 节点的 endpoint、bucket 和凭据；部署者预先
 
 如果以后启用 Nacos，将同一 `portalAuth` 节点放到 `.env` 指定的 Data ID / Group / Namespace 对应完整 JSON 中；Nacos 模式不会合并本地文件。若配置中心读取返回 403，先检查配置读取权限。
 
-填写后执行 `pm2 restart model-hub-api`，再运行：
+填写后执行 `pm2 restart api`，再运行：
 
 ```powershell
 Invoke-RestMethod 'http://localhost:7004/api/v1/auth/providers'

@@ -1,3 +1,4 @@
+import { applicationLogger } from './common/logging/bootstrap-logger';
 import { NestFactory } from '@nestjs/core';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -17,7 +18,7 @@ import { resolveProcessType } from './common/process-type.util';
 
 async function bootstrap() {
   const processType = resolveProcessType(process.env.PROCESS_TYPE);
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true, logger: applicationLogger });
   app.useBodyParser('json', { limit: '10mb' });
   const logger = new Logger('Bootstrap');
   const port = parseInt(process.env.PORT || '3000', 10);
